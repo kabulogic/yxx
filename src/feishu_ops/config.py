@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     object_store_bucket: str = "feishu-ops"
     model_base_url: str = ""
     model_api_key: str = ""
+    model_name: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

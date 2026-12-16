@@ -16,6 +16,7 @@ class StoredAsset:
     content_type: str | None
     size_bytes: int
     message_id: str = ""
+    local_path: str | None = None
 
 
 class ObjectStore(Protocol):
