@@ -1,4 +1,5 @@
 from celery import Celery
+from celery.schedules import crontab
 
 from feishu_ops.config import get_settings
 
@@ -15,4 +16,10 @@ celery_app.conf.update(
     result_serializer="json",
     timezone=settings.timezone,
     enable_utc=True,
+    beat_schedule={
+        "daily-operations-report": {
+            "task": "feishu_ops.daily_report",
+            "schedule": crontab(minute=0, hour=10),
+        }
+    },
 )
