@@ -1,0 +1,80 @@
+from collections.abc import Mapping
+from typing import Any
+
+import httpx
+
+from feishu_ops.integrations.feishu.auth import TenantTokenProvider
+
+
+class FeishuClient:
+    def __init__(
+        self,
+        token_provider: TenantTokenProvider,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.token_provider = token_provider
+        self.client = client or httpx.AsyncClient(base_url="https://open.feishu.cn")
+
+    async def send_message(
+        self,
+        receive_id_type: str,
+        receive_id: str,
+        content: dict[str, Any],
+        msg_type: str = "interactive",
+    ) -> str:
+        response = await self._request(
+            "POST",
+            f"/open-apis/im/v1/messages?receive_id_type={receive_id_type}",
+            json={"receive_id": receive_id, "msg_type": msg_type, "content": content},
+        )
+        return response["data"]["message_id"]
+
+    async def reply_message(
+        self,
+        message_id: str,
+        content: dict[str, Any],
+        msg_type: str = "interactive",
+    ) -> str:
+        response = await self._request(
+            "POST",
+            f"/open-apis/im/v1/messages/{message_id}/reply",
+            json={"msg_type": msg_type, "content": content},
+        )
+        return response["data"]["message_id"]
+
+    async def update_message(self, message_id: str, content: dict[str, Any]) -> None:
+        await self._request(
+            "PATCH",
+            f"/open-apis/im/v1/messages/{message_id}",
+            json={"content": content, "msg_type": "interactive"},
+        )
+
+    async def download_message_resource(
+        self,
+        message_id: str,
+        resource_key: str,
+        resource_type: str,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx.Response:
+        token = await self.token_provider.get_token()
+        request_headers = {"Authorization": f"Bearer {token}"}
+        if headers:
+            request_headers.update(headers)
+        response = await self.client.get(
+            f"/open-apis/im/v1/messages/{message_id}/resources/{resource_key}",
+            params={"type": resource_type},
+            headers=request_headers,
+        )
+        response.raise_for_status()
+        return response
+
+    async def _request(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+        token = await self.token_provider.get_token()
+        headers = dict(kwargs.pop("headers", {}))
+        headers["Authorization"] = f"Bearer {token}"
+        response = await self.client.request(method, url, headers=headers, **kwargs)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("code") != 0:
+            raise RuntimeError(payload.get("msg", "Feishu API request failed"))
+        return payload
