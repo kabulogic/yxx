@@ -1,0 +1,16 @@
+{
+  "required_fields": [
+    "fan_level",
+    "fan_change",
+    "anniversary",
+    "room_traffic",
+    "member_contribution",
+    "entry_channel"
+  ],
+  "field_contract": {
+    "value": "原始识别值",
+    "confidence": "0 到 1 之间的置信度",
+    "evidence_text": "截图中支持该字段的原始文字",
+    "bbox": "可选的像素坐标"
+  }
+}

@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     model_base_url: str = ""
     model_api_key: str = ""
     model_name: str = ""
+    vision_confidence_threshold: float = 0.85
 
     model_config = SettingsConfigDict(
         env_file=".env",
