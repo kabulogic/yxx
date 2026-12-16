@@ -26,6 +26,7 @@ class EventEnvelope:
     message_type: str
     content: str
     payload: dict[str, Any]
+    sender_open_id: str | None = None
 
 
 def _signature(secret: str, timestamp: str, nonce: str, raw_body: bytes) -> str:
@@ -63,7 +64,13 @@ def parse_event(
     }
     if any(value is None for value in required.values()):
         raise EventValidationError("event is missing required message fields")
-    return EventEnvelope(payload=payload, **required)
+    sender = event.get("sender", {})
+    sender_id = sender.get("sender_id", {})
+    return EventEnvelope(
+        payload=payload,
+        sender_open_id=sender_id.get("open_id"),
+        **required,
+    )
 
 
 def create_event_router(
