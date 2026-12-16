@@ -9,6 +9,20 @@ from feishu_ops.domain.enums import (
 
 
 @dataclass(frozen=True, slots=True)
+class AssetRecord:
+    asset_id: int
+    batch_id: str
+    message_id: str
+    resource_key: str
+    file_name: str
+    file_type: str
+    file_hash: str
+    object_key: str
+    content_type: str | None
+    size_bytes: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class Batch:
     batch_id: str
     tenant_key: str

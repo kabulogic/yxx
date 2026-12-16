@@ -14,6 +14,30 @@ class BatchStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class FileType(StrEnum):
+    TEAM_DETAIL = "team_detail"
+    ACCOUNT_DAILY = "account_daily"
+    TEAM_LIST = "team_list"
+    VIOLATION_DETAIL = "violation_detail"
+    SCREENSHOT = "screenshot"
+    UNKNOWN = "unknown"
+
+    @classmethod
+    def from_filename(cls, filename: str) -> "FileType":
+        lowered = filename.lower()
+        if "团队明细" in filename or "team_detail" in lowered:
+            return cls.TEAM_DETAIL
+        if "账号每日" in filename or "account_daily" in lowered:
+            return cls.ACCOUNT_DAILY
+        if "团队列表" in filename or "team_list" in lowered:
+            return cls.TEAM_LIST
+        if "违规" in filename or "violation" in lowered:
+            return cls.VIOLATION_DETAIL
+        if lowered.endswith((".png", ".jpg", ".jpeg", ".webp")):
+            return cls.SCREENSHOT
+        return cls.UNKNOWN
+
+
 class InvalidTransitionError(ValueError):
     """Raised when a batch state transition violates the workflow."""
 

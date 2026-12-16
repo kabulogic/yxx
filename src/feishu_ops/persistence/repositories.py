@@ -6,8 +6,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from feishu_ops.domain.enums import BatchStatus
-from feishu_ops.domain.models import Batch
-from feishu_ops.persistence.models import BatchModel, MessageEventModel
+from feishu_ops.domain.models import AssetRecord, Batch
+from feishu_ops.persistence.models import AssetModel, BatchModel, MessageEventModel
 
 
 class MessageEventRepository:
@@ -91,4 +91,55 @@ class BatchRepository:
             chat_id=model.chat_id,
             report_date=model.report_date,
             status=BatchStatus(model.status),
+        )
+
+
+class AssetRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def attach(self, batch_id: str, asset: Any) -> AssetRecord:
+        existing = self.session.scalar(
+            select(AssetModel).where(
+                AssetModel.batch_id == batch_id,
+                AssetModel.file_hash == asset.file_hash,
+            )
+        )
+        if existing is not None:
+            return self._to_domain(existing)
+
+        model = AssetModel(
+            batch_id=batch_id,
+            message_id=asset.message_id,
+            resource_key=asset.resource_key,
+            file_name=asset.file_name,
+            file_type=asset.file_type.value,
+            file_hash=asset.file_hash,
+            object_key=asset.object_key,
+            content_type=asset.content_type,
+            size_bytes=asset.size_bytes,
+        )
+        self.session.add(model)
+        self.session.commit()
+        return self._to_domain(model)
+
+    def list_by_batch(self, batch_id: str) -> list[AssetRecord]:
+        models = self.session.scalars(
+            select(AssetModel).where(AssetModel.batch_id == batch_id)
+        ).all()
+        return [self._to_domain(model) for model in models]
+
+    @staticmethod
+    def _to_domain(model: AssetModel) -> AssetRecord:
+        return AssetRecord(
+            asset_id=model.id,
+            batch_id=model.batch_id,
+            message_id=model.message_id,
+            resource_key=model.resource_key,
+            file_name=model.file_name,
+            file_type=model.file_type,
+            file_hash=model.file_hash,
+            object_key=model.object_key,
+            content_type=model.content_type,
+            size_bytes=model.size_bytes,
         )
