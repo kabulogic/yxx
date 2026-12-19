@@ -9,9 +9,14 @@ COPY pyproject.toml .
 COPY src ./src
 COPY migrations ./migrations
 COPY docs/markdown ./docs/markdown
+COPY pi-runtime ./pi-runtime
 COPY alembic.ini .
 
-RUN pip install --no-cache-dir .
+RUN pip install --index-url https://mirrors.ivolces.com/pypi/simple \
+    --trusted-host mirrors.ivolces.com \
+    --timeout 300 \
+    --retries 10 \
+    --no-cache-dir .
 
 EXPOSE 8000
 
