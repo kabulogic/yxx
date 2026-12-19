@@ -11,3 +11,7 @@ htmlcov/
 dist/
 build/
 *.egg-info/
+pi-agent-service/node_modules/
+.pi-agent-core-readme.txt
+.pi-ai-readme.txt
+.tmp-pi/
