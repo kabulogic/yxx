@@ -733,4 +733,3 @@ Celery Beat 使用 `Asia/Shanghai`，每天 20:00 调用 `check_daily_submission
 - 业绩趋势、返场复送率和场次趋势的结果校验。
 
 月度业绩样例当前是 XLSX。生产需求指定业绩表 CSV，因此需要从该文件导出一份等价 CSV 作为生产格式测试夹具，或者在需求确认后将 XLSX 纳入正式输入范围。
-
