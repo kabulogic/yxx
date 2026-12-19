@@ -24,6 +24,7 @@ class FileType(StrEnum):
     ANCHOR_PROFILE = "anchor_profile"
     SESSION_LIST = "session_list"
     MONTHLY_REVENUE = "monthly_revenue"
+    PERFORMANCE = "performance"
     SCREENSHOT = "screenshot"
     UNKNOWN = "unknown"
 
@@ -48,6 +49,8 @@ class FileType(StrEnum):
             return cls.SESSION_LIST
         if "收益表" in filename or "团播收益" in filename or "monthly_revenue" in lowered:
             return cls.MONTHLY_REVENUE
+        if "业绩" in filename or "performance" in lowered:
+            return cls.PERFORMANCE
         if lowered.endswith((".png", ".jpg", ".jpeg", ".webp")):
             return cls.SCREENSHOT
         return cls.UNKNOWN
