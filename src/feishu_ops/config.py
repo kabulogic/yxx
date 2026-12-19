@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     model_retry_backoff_seconds: float = 1.0
     skills_path: str = "docs/markdown"
     vision_confidence_threshold: float = 0.85
+    pi_agent_url: str = "http://pi-agent:8090"
+    pi_agent_timeout_seconds: float = 120.0
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -57,6 +57,10 @@ def render_error_card(title: str, message: str) -> dict[str, Any]:
     return _card(title, [message])
 
 
+def render_text_card(text: str) -> dict[str, Any]:
+    return _card("飞书运营助手", [text])
+
+
 def render_result_card(result: dict[str, Any]) -> dict[str, Any]:
     if "skills" in result:
         lines = ["已完成业务技能分析"]

@@ -19,6 +19,8 @@ services:
         condition: service_started
       minio:
         condition: service_started
+      pi-agent:
+        condition: service_started
 
   worker:
     build: .
@@ -34,6 +36,24 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_started
+
+  pi-agent:
+    build:
+      context: .
+      dockerfile: pi-agent-service/Dockerfile
+    env_file:
+      - .env
+    environment:
+      MODEL_BASE_URL: ${MODEL_BASE_URL}
+      MODEL_NAME: ${MODEL_NAME}
+      PI_AGENT_PORT: 8090
+    expose:
+      - "8090"
+    volumes:
+      - pi-workspaces:/data/pi-workspaces
+    depends_on:
       redis:
         condition: service_started
 
@@ -103,3 +123,4 @@ volumes:
   postgres-data:
   minio-data:
   object-store-data:
+  pi-workspaces:

@@ -4,11 +4,16 @@ from datetime import date
 from typing import Any, Protocol
 
 from feishu_ops.api.feishu_events import parse_event
+from feishu_ops.application.agent_runtime import AgentRunService
 from feishu_ops.application.analysis import BatchAnalysisService
 from feishu_ops.application.message_processor import MessageProcessor
+from feishu_ops.application.message_routing import extract_event_text, should_use_legacy_batch_flow
 from feishu_ops.config import get_settings
+from feishu_ops.delivery.cards import render_text_card
+from feishu_ops.delivery.sender import CardSender
 from feishu_ops.integrations.feishu.auth import TenantTokenProvider
 from feishu_ops.integrations.feishu.client import FeishuClient
+from feishu_ops.integrations.pi_agent import PiAgentClient
 from feishu_ops.persistence.database import create_database_engine, create_session_factory
 from feishu_ops.scheduler.daily_operations_report import DailyOperationsReport
 from feishu_ops.workers.celery_app import celery_app
@@ -57,6 +62,17 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
     event = parse_event(payload, {})
 
     async def process() -> None:
+        if event.message_type == "text" and not should_use_legacy_batch_flow(
+            extract_event_text(event.content)
+        ):
+            request = AgentRunService(session_factory).create_from_event(event)
+            result = await PiAgentClient(
+                settings.pi_agent_url,
+                settings.pi_agent_timeout_seconds,
+            ).run(request.as_payload())
+            text = str(result.get("text") or "Pi Agent 没有返回可展示的内容")
+            await CardSender(feishu_client).send_for_message(event, render_text_card(text))
+            return
         processor = MessageProcessor(
             settings,
             session_factory,
