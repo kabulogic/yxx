@@ -9,7 +9,6 @@ from feishu_ops.application.analysis import BatchAnalysisService
 from feishu_ops.application.message_processor import MessageProcessor
 from feishu_ops.application.message_routing import extract_event_text, should_use_legacy_batch_flow
 from feishu_ops.config import get_settings
-from feishu_ops.delivery.cards import render_text_card
 from feishu_ops.delivery.sender import CardSender
 from feishu_ops.integrations.feishu.auth import TenantTokenProvider
 from feishu_ops.integrations.feishu.client import FeishuClient
@@ -71,7 +70,7 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
                 settings.pi_agent_timeout_seconds,
             ).run(request.as_payload())
             text = str(result.get("text") or "Pi Agent 没有返回可展示的内容")
-            await CardSender(feishu_client).send_for_message(event, render_text_card(text))
+            await CardSender(feishu_client).send_text_for_message(event, text)
             return
         processor = MessageProcessor(
             settings,
