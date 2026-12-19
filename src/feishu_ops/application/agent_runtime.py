@@ -1,0 +1,35 @@
+from collections.abc import Callable
+from uuid import uuid4
+
+from sqlalchemy.orm import Session
+
+from feishu_ops.api.feishu_events import EventEnvelope
+from feishu_ops.application.agent_requests import AgentRequest, build_agent_request
+from feishu_ops.persistence.repositories import AgentRunRepository
+
+
+class AgentRunService:
+    def __init__(self, session_factory: Callable[[], Session]) -> None:
+        self.session_factory = session_factory
+
+    def create_from_event(
+        self,
+        event: EventEnvelope,
+        run_id: str | None = None,
+        attachments: list[dict[str, object]] | None = None,
+    ) -> AgentRequest:
+        request = build_agent_request(
+            event,
+            run_id or f"run-{uuid4().hex}",
+            attachments=attachments,
+        )
+        with self.session_factory() as session:
+            AgentRunRepository(session).create(
+                run_id=request.run_id,
+                tenant_key=request.tenant_key,
+                operator_id=request.operator_id or "unknown",
+                conversation_id=request.conversation_id,
+                message_id=request.message_id,
+                request_payload=request.as_payload(),
+            )
+        return request

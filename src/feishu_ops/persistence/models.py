@@ -112,3 +112,89 @@ class OperatorPermissionModel(Base):
     effective_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class AgentRunModel(Base):
+    __tablename__ = "agent_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    tenant_key: Mapped[str] = mapped_column(String(128), index=True)
+    operator_id: Mapped[str] = mapped_column(String(128), index=True)
+    conversation_id: Mapped[str] = mapped_column(String(256), index=True)
+    message_id: Mapped[str] = mapped_column(String(128), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="created")
+    request_payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    result_payload: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class ToolCallModel(Base):
+    __tablename__ = "tool_calls"
+    __table_args__ = (
+        UniqueConstraint("run_id", "idempotency_key", name="uq_tool_call_idempotency"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tool_call_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    run_id: Mapped[str] = mapped_column(String(128), index=True)
+    tenant_key: Mapped[str] = mapped_column(String(128), index=True)
+    operator_id: Mapped[str] = mapped_column(String(128), index=True)
+    tool_name: Mapped[str] = mapped_column(String(128), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="queued")
+    input_payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    output_payload: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    attempt: Mapped[int] = mapped_column(default=1)
+    idempotency_key: Mapped[str] = mapped_column(String(256))
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class ArtifactModel(Base):
+    __tablename__ = "artifacts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    artifact_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    tenant_key: Mapped[str] = mapped_column(String(128), index=True)
+    team_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    source_message_id: Mapped[str] = mapped_column(String(128), index=True)
+    uploaded_by: Mapped[str] = mapped_column(String(128), index=True)
+    business_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    artifact_type: Mapped[str] = mapped_column(String(64), index=True)
+    file_name: Mapped[str] = mapped_column(String(512))
+    content_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(nullable=True)
+    sha256: Mapped[str] = mapped_column(String(128), index=True)
+    object_key: Mapped[str] = mapped_column(String(1024))
+    recognition_status: Mapped[str] = mapped_column(String(32), default="pending")
+    validation_status: Mapped[str] = mapped_column(String(32), default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class DailySubmissionModel(Base):
+    __tablename__ = "daily_submissions"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_key",
+            "team_id",
+            "business_date",
+            "data_group",
+            name="uq_daily_submission_scope",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    submission_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    tenant_key: Mapped[str] = mapped_column(String(128), index=True)
+    team_id: Mapped[str] = mapped_column(String(128), index=True)
+    business_date: Mapped[date] = mapped_column(Date, index=True)
+    data_group: Mapped[str] = mapped_column(String(64), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="missing")
+    received_artifact_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    missing_artifact_types: Mapped[list[str]] = mapped_column(JSON, default=list)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)

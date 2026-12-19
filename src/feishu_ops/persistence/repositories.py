@@ -10,11 +10,15 @@ from feishu_ops.domain.enums import BatchStatus
 from feishu_ops.domain.models import AssetRecord, Batch
 from feishu_ops.persistence.models import (
     AlertModel,
+    AgentRunModel,
     AssetModel,
+    ArtifactModel,
     BatchModel,
+    DailySubmissionModel,
     MessageEventModel,
     OperatorPermissionModel,
     SkillRunModel,
+    ToolCallModel,
 )
 
 
@@ -96,6 +100,158 @@ class OperatorPermissionRepository:
                 continue
             return True
         return False
+
+
+class AgentRunRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def create(
+        self,
+        run_id: str,
+        tenant_key: str,
+        operator_id: str,
+        conversation_id: str,
+        message_id: str,
+        request_payload: dict[str, Any],
+        status: str = "created",
+    ) -> AgentRunModel:
+        model = AgentRunModel(
+            run_id=run_id,
+            tenant_key=tenant_key,
+            operator_id=operator_id,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            request_payload=request_payload,
+            status=status,
+        )
+        self.session.add(model)
+        self.session.commit()
+        return model
+
+    def get(self, run_id: str) -> AgentRunModel | None:
+        return self.session.scalar(select(AgentRunModel).where(AgentRunModel.run_id == run_id))
+
+
+class ToolCallRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def create(
+        self,
+        tool_call_id: str,
+        run_id: str,
+        tenant_key: str,
+        operator_id: str,
+        tool_name: str,
+        idempotency_key: str,
+        input_payload: dict[str, Any],
+        status: str = "queued",
+    ) -> ToolCallModel:
+        model = ToolCallModel(
+            tool_call_id=tool_call_id,
+            run_id=run_id,
+            tenant_key=tenant_key,
+            operator_id=operator_id,
+            tool_name=tool_name,
+            idempotency_key=idempotency_key,
+            input_payload=input_payload,
+            status=status,
+        )
+        self.session.add(model)
+        self.session.commit()
+        return model
+
+    def get_by_idempotency(self, run_id: str, idempotency_key: str) -> ToolCallModel | None:
+        return self.session.scalar(
+            select(ToolCallModel).where(
+                ToolCallModel.run_id == run_id,
+                ToolCallModel.idempotency_key == idempotency_key,
+            )
+        )
+
+
+class ArtifactRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def create(
+        self,
+        artifact_id: str,
+        tenant_key: str,
+        source_message_id: str,
+        uploaded_by: str,
+        artifact_type: str,
+        file_name: str,
+        sha256: str,
+        object_key: str,
+        team_id: str | None = None,
+        business_date: date | None = None,
+        content_type: str | None = None,
+        size_bytes: int | None = None,
+    ) -> ArtifactModel:
+        model = ArtifactModel(
+            artifact_id=artifact_id,
+            tenant_key=tenant_key,
+            team_id=team_id,
+            source_message_id=source_message_id,
+            uploaded_by=uploaded_by,
+            business_date=business_date,
+            artifact_type=artifact_type,
+            file_name=file_name,
+            content_type=content_type,
+            size_bytes=size_bytes,
+            sha256=sha256,
+            object_key=object_key,
+        )
+        self.session.add(model)
+        self.session.commit()
+        return model
+
+    def get(self, artifact_id: str) -> ArtifactModel | None:
+        return self.session.scalar(
+            select(ArtifactModel).where(ArtifactModel.artifact_id == artifact_id)
+        )
+
+
+class DailySubmissionRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def upsert(
+        self,
+        submission_id: str,
+        tenant_key: str,
+        team_id: str,
+        business_date: date,
+        data_group: str,
+        status: str,
+        received_artifact_ids: list[str],
+        missing_artifact_types: list[str],
+    ) -> DailySubmissionModel:
+        model = self.session.scalar(
+            select(DailySubmissionModel).where(
+                DailySubmissionModel.tenant_key == tenant_key,
+                DailySubmissionModel.team_id == team_id,
+                DailySubmissionModel.business_date == business_date,
+                DailySubmissionModel.data_group == data_group,
+            )
+        )
+        if model is None:
+            model = DailySubmissionModel(
+                submission_id=submission_id,
+                tenant_key=tenant_key,
+                team_id=team_id,
+                business_date=business_date,
+                data_group=data_group,
+            )
+            self.session.add(model)
+        model.status = status
+        model.received_artifact_ids = received_artifact_ids
+        model.missing_artifact_types = missing_artifact_types
+        model.last_checked_at = datetime.now(UTC).replace(tzinfo=None)
+        self.session.commit()
+        return model
 
 
 class BatchRepository:
