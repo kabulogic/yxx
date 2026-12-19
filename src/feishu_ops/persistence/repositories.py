@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any, cast
 
 from sqlalchemy import desc, select, update
@@ -13,6 +13,7 @@ from feishu_ops.persistence.models import (
     AssetModel,
     BatchModel,
     MessageEventModel,
+    OperatorPermissionModel,
     SkillRunModel,
 )
 
@@ -35,6 +36,66 @@ class MessageEventRepository:
             self.session.rollback()
             return False
         return True
+
+
+class OperatorPermissionRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def grant(
+        self,
+        tenant_key: str,
+        operator_id: str,
+        role: str,
+        dataset: str,
+        actions: list[str],
+        team_scope: list[str] | None = None,
+        active: bool = True,
+    ) -> OperatorPermissionModel:
+        model = OperatorPermissionModel(
+            tenant_key=tenant_key,
+            operator_id=operator_id,
+            role=role,
+            dataset=dataset,
+            actions=sorted(set(actions)),
+            team_scope=sorted(set(team_scope)) if team_scope else None,
+            active=active,
+        )
+        self.session.add(model)
+        self.session.commit()
+        return model
+
+    def authorize(
+        self,
+        tenant_key: str,
+        operator_id: str,
+        dataset: str,
+        action: str,
+        team_id: str | None = None,
+    ) -> bool:
+        if not operator_id:
+            return False
+        now = datetime.now(UTC).replace(tzinfo=None)
+        models = self.session.scalars(
+            select(OperatorPermissionModel).where(
+                OperatorPermissionModel.tenant_key == tenant_key,
+                OperatorPermissionModel.operator_id == operator_id,
+                OperatorPermissionModel.dataset == dataset,
+                OperatorPermissionModel.active.is_(True),
+            )
+        ).all()
+        for model in models:
+            if action not in model.actions:
+                continue
+            if model.effective_from and model.effective_from > now:
+                continue
+            if model.effective_until and model.effective_until <= now:
+                continue
+            scope = model.team_scope or []
+            if scope and "*" not in scope and team_id not in scope:
+                continue
+            return True
+        return False
 
 
 class BatchRepository:

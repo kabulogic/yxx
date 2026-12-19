@@ -135,3 +135,20 @@ async def test_event_is_persisted_before_enqueue() -> None:
 
     assert response.status_code == 200
     assert observed == [False]
+
+
+def test_event_uses_feishu_open_id_as_operator_identity() -> None:
+    payload = make_payload("message-operator")
+    payload["event"]["sender"] = {
+        "sender_id": {
+            "open_id": "ou_operator-1",
+            "union_id": "on_operator-1",
+        }
+    }
+
+    from feishu_ops.api.feishu_events import parse_event
+
+    envelope = parse_event(payload, {})
+
+    assert envelope.operator_id == "ou_operator-1"
+    assert envelope.sender_union_id == "on_operator-1"

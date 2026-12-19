@@ -86,3 +86,29 @@ class AlertModel(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
     message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class OperatorPermissionModel(Base):
+    __tablename__ = "operator_permissions"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_key",
+            "operator_id",
+            "role",
+            "dataset",
+            name="uq_operator_permission_scope",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_key: Mapped[str] = mapped_column(String(128), index=True)
+    operator_id: Mapped[str] = mapped_column(String(128), index=True)
+    role: Mapped[str] = mapped_column(String(64))
+    dataset: Mapped[str] = mapped_column(String(128), index=True)
+    actions: Mapped[list[str]] = mapped_column(JSON)
+    team_scope: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    active: Mapped[bool] = mapped_column(default=True)
+    effective_from: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    effective_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)

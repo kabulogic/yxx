@@ -27,6 +27,12 @@ class EventEnvelope:
     content: str
     payload: dict[str, Any]
     sender_open_id: str | None = None
+    sender_union_id: str | None = None
+
+    @property
+    def operator_id(self) -> str | None:
+        """Return the Feishu sender identity used by Tool authorization."""
+        return self.sender_open_id
 
 
 def _signature(secret: str, timestamp: str, nonce: str, raw_body: bytes) -> str:
@@ -69,6 +75,7 @@ def parse_event(
     return EventEnvelope(
         payload=payload,
         sender_open_id=sender_id.get("open_id"),
+        sender_union_id=sender_id.get("union_id"),
         **required,
     )
 
