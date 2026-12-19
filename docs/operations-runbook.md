@@ -13,7 +13,9 @@
 ```bash
 docker compose up -d postgres redis minio
 docker compose run --rm api alembic upgrade head
-docker compose up -d api worker beat
+docker compose up -d api worker beat event_listener
+
+`event_listener` 使用飞书长连接接收消息，不需要公网回调地址。启动前需要在飞书应用中选择「使用长连接接收事件」，并发布应用版本。
 ```
 
 ## 健康检查
@@ -27,6 +29,15 @@ GET http://localhost:8000/healthz
 ## 飞书配置
 
 在本地 `.env` 中填写应用 ID、应用密钥、事件加密 Key、模型服务地址、模型 API Key 和模型名称。`.env` 已被 Git 忽略，密钥不得写入代码、示例文件或日志。
+
+运营管理群和老板日报接收人通过以下配置设置。`FEISHU_MANAGEMENT_CHAT_ID` 是机器人所在管理群的 `chat_id`，`FEISHU_BOSS_OPEN_IDS` 使用逗号分隔的老板 `open_id`。
+
+```env
+FEISHU_MANAGEMENT_CHAT_ID=oc_xxx
+FEISHU_BOSS_OPEN_IDS=ou_xxx,ou_yyy
+```
+
+AI 运营技能从 `docs/markdown/` 加载。需要使用其他目录时，在 `.env` 中设置 `SKILLS_PATH`，目录中的每个文件都应以 `# SKILL-编号：标题` 开头。
 
 事件订阅地址使用
 

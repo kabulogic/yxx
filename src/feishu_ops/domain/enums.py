@@ -19,6 +19,11 @@ class FileType(StrEnum):
     ACCOUNT_DAILY = "account_daily"
     TEAM_LIST = "team_list"
     VIOLATION_DETAIL = "violation_detail"
+    ANCHOR_LIST = "anchor_list"
+    ANCHOR_OVERVIEW = "anchor_overview"
+    ANCHOR_PROFILE = "anchor_profile"
+    SESSION_LIST = "session_list"
+    MONTHLY_REVENUE = "monthly_revenue"
     SCREENSHOT = "screenshot"
     UNKNOWN = "unknown"
 
@@ -33,6 +38,16 @@ class FileType(StrEnum):
             return cls.TEAM_LIST
         if "违规" in filename or "violation" in lowered:
             return cls.VIOLATION_DETAIL
+        if "anchor-list" in lowered or "主播列表" in filename:
+            return cls.ANCHOR_LIST
+        if "主播概览" in filename or "anchor_overview" in lowered:
+            return cls.ANCHOR_OVERVIEW
+        if "主播画像" in filename or "anchor_profile" in lowered:
+            return cls.ANCHOR_PROFILE
+        if "场次列表" in filename or "session_list" in lowered:
+            return cls.SESSION_LIST
+        if "收益表" in filename or "团播收益" in filename or "monthly_revenue" in lowered:
+            return cls.MONTHLY_REVENUE
         if lowered.endswith((".png", ".jpg", ".jpeg", ".webp")):
             return cls.SCREENSHOT
         return cls.UNKNOWN

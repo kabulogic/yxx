@@ -3,8 +3,8 @@ import hashlib
 import httpx
 import pytest
 
-from feishu_ops.integrations.feishu.client import FeishuClient
 from feishu_ops.integrations.feishu.auth import TenantTokenProvider
+from feishu_ops.integrations.feishu.client import FeishuClient
 from feishu_ops.storage.object_store import AssetDownloader, InMemoryObjectStore
 
 

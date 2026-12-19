@@ -18,12 +18,20 @@ class ReadinessResult:
 
 
 class BatchService:
-    required_file_types = frozenset(
+    legacy_required_file_types = frozenset(
         {
             FileType.TEAM_DETAIL,
             FileType.ACCOUNT_DAILY,
             FileType.TEAM_LIST,
             FileType.VIOLATION_DETAIL,
+        }
+    )
+    real_data_required_file_types = frozenset(
+        {
+            FileType.ANCHOR_LIST,
+            FileType.ANCHOR_OVERVIEW,
+            FileType.ANCHOR_PROFILE,
+            FileType.SESSION_LIST,
         }
     )
 
@@ -36,6 +44,8 @@ class BatchService:
         tenant_key: str,
         chat_id: str,
         report_date: date,
+        operator_open_id: str | None = None,
+        team_name: str | None = None,
     ) -> Batch:
         with self.session_factory() as session:
             return BatchRepository(session).create(
@@ -43,6 +53,9 @@ class BatchService:
                 tenant_key,
                 chat_id,
                 report_date,
+                operator_open_id,
+                team_name,
+                "explicit" if team_name else None,
             )
 
     def attach_asset(self, batch_id: str, asset: StoredAsset) -> AssetRecord:
@@ -53,7 +66,9 @@ class BatchService:
         with self.session_factory() as session:
             assets = AssetRepository(session).list_by_batch(batch_id)
         types = {FileType(asset.file_type) for asset in assets}
-        missing = tuple(sorted(self.required_file_types - types, key=lambda item: item.value))
+        real_data_started = bool(types & self.real_data_required_file_types)
+        required = self.real_data_required_file_types if real_data_started else self.legacy_required_file_types
+        missing = tuple(sorted(required - types, key=lambda item: item.value))
         unknown = tuple(sorted(asset.file_name for asset in assets if asset.file_type == FileType.UNKNOWN.value))
         return ReadinessResult(
             ready=not missing and not unknown,

@@ -3,9 +3,8 @@
 Revision ID: 0001_initial_schema
 """
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = "0001_initial_schema"
 down_revision = None
@@ -56,9 +55,23 @@ def upgrade() -> None:
     op.create_index("ix_assets_batch_id", "assets", ["batch_id"])
     op.create_index("ix_assets_message_id", "assets", ["message_id"])
     op.create_index("ix_assets_file_hash", "assets", ["file_hash"])
+    op.create_table(
+        "skill_runs",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("batch_id", sa.String(length=128), nullable=False),
+        sa.Column("skill_name", sa.String(length=128), nullable=False),
+        sa.Column("skill_version", sa.String(length=64), nullable=False),
+        sa.Column("model_version", sa.String(length=128)),
+        sa.Column("status", sa.String(length=32), nullable=False),
+        sa.Column("output", sa.JSON()),
+        sa.Column("error", sa.Text()),
+        sa.Column("created_at", sa.DateTime(), nullable=False),
+    )
+    op.create_index("ix_skill_runs_batch_id", "skill_runs", ["batch_id"])
 
 
 def downgrade() -> None:
+    op.drop_table("skill_runs")
     op.drop_table("assets")
     op.drop_table("ingest_batches")
     op.drop_table("message_events")

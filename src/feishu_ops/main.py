@@ -1,5 +1,6 @@
-from fastapi import FastAPI
 from collections.abc import Callable
+
+from fastapi import FastAPI
 from sqlalchemy.orm import Session
 
 from feishu_ops.api.feishu_events import EventEnvelope, create_event_router

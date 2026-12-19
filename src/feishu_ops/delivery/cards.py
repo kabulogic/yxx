@@ -53,13 +53,47 @@ def render_processing_card(batch: BatchView) -> dict[str, Any]:
     return _card("数据处理中", [f"批次：`{batch.batch_id}`", f"状态：{batch.status}"])
 
 
+def render_error_card(title: str, message: str) -> dict[str, Any]:
+    return _card(title, [message])
+
+
 def render_result_card(result: dict[str, Any]) -> dict[str, Any]:
+    if "skills" in result:
+        lines = ["已完成业务技能分析"]
+        skills = result.get("skills")
+        if isinstance(skills, dict):
+            for skill_name, output in skills.items():
+                title = skill_name
+                payload = output
+                if isinstance(output, dict) and "output" in output:
+                    title = str(output.get("title") or skill_name)
+                    payload = output["output"]
+                lines.append(f"**{title}**")
+                lines.extend(_render_skill_output(payload))
+        return _card("分析结果", lines)
+
     lines = [f"摘要：{result.get('summary', '')}"]
     lines.extend(f"- {item}" for item in result.get("highlights", []))
     lines.extend(f"行动：{item}" for item in result.get("recommendations", []))
     for task in result.get("tasks", []):
         lines.append(f"任务：{task.get('subject_id', '')}，风险 {task.get('risk_level', '')}")
     return _card("分析结果", lines, [{"tag": "button", "text": {"tag": "plain_text", "content": "重新分析"}, "value": {"action": "rerun"}}])
+
+
+def _render_skill_output(output: Any) -> list[str]:
+    if not isinstance(output, dict) or not output:
+        return [f"结果：{output or '无输出'}"]
+
+    lines: list[str] = []
+    for key, value in output.items():
+        if isinstance(value, list):
+            lines.append(f"{key}：")
+            lines.extend(f"- {item}" for item in value)
+        elif isinstance(value, dict):
+            lines.append(f"{key}：{value}")
+        else:
+            lines.append(f"{key}：{value}")
+    return lines
 
 
 def render_alert_card(alert: AlertView) -> dict[str, Any]:
@@ -74,4 +108,26 @@ def render_alert_card(alert: AlertView) -> dict[str, Any]:
             f"截止时间：{alert.due_at or '待设置'}",
         ],
         [{"tag": "button", "text": {"tag": "plain_text", "content": "确认处理"}, "value": {"action": "confirm"}}],
+    )
+
+
+def render_management_alert_card(
+    skill_name: str,
+    candidate: dict[str, Any],
+    owner_open_id: str | None,
+) -> dict[str, Any]:
+    owner = f"<at id=\"{owner_open_id}\"></at>" if owner_open_id else "待分配"
+    evidence = candidate.get("evidence") or []
+    evidence_text = "、".join(str(item) for item in evidence) or "未提供"
+    return _card(
+        "运营红线告警",
+        [
+            f"来源：{skill_name}",
+            f"对象：{candidate.get('subject_id') or '未指定'}",
+            f"风险等级：{candidate.get('risk_level') or 'high'}",
+            f"问题：{candidate.get('violation_type') or candidate.get('reason') or '需要复核'}",
+            f"证据：{evidence_text}",
+            f"建议动作：{candidate.get('action') or candidate.get('recommendation') or '立即复核'}",
+            f"负责人：{owner}",
+        ],
     )

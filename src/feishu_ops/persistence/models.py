@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import Date, DateTime, JSON, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Date, DateTime, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from feishu_ops.domain.enums import BatchStatus
@@ -31,6 +31,10 @@ class BatchModel(Base):
     batch_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
     tenant_key: Mapped[str] = mapped_column(String(128), index=True)
     chat_id: Mapped[str] = mapped_column(String(128), index=True)
+    operator_open_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    team_name: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True)
+    team_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    team_status: Mapped[str] = mapped_column(String(32), default="pending")
     report_date: Mapped[date] = mapped_column(Date)
     status: Mapped[str] = mapped_column(String(32), default=BatchStatus.COLLECTING.value)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
@@ -65,4 +69,20 @@ class SkillRunModel(Base):
     status: Mapped[str] = mapped_column(String(32))
     output: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class AlertModel(Base):
+    __tablename__ = "alerts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    batch_id: Mapped[str] = mapped_column(String(128), index=True)
+    skill_name: Mapped[str] = mapped_column(String(128))
+    subject_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    risk_level: Mapped[str] = mapped_column(String(32))
+    owner_open_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    management_chat_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="open")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)

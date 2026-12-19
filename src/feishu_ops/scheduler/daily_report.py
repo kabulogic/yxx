@@ -1,10 +1,10 @@
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import date
+from typing import Any
 from zoneinfo import ZoneInfo
 
-
-BatchProvider = Callable[[date], Iterable[dict]]
-ReportRunner = Callable[[dict], Awaitable[None]]
+BatchProvider = Callable[[date], Iterable[dict[str, Any]]]
+ReportRunner = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 class DailyReportScheduler:

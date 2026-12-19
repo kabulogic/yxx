@@ -20,5 +20,5 @@ class AlertDispatcher:
             if inspect.isawaitable(result):
                 await result
             return DeliveryResult(status="sent")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - delivery errors become a result
             return DeliveryResult(status="failed", error=str(exc))

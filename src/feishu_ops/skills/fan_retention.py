@@ -1,6 +1,5 @@
 from feishu_ops.skills.contracts import RetentionOutput, SkillDefinition
 
-
 definition = SkillDefinition(
     name="fan_retention",
     version="1.0.0",

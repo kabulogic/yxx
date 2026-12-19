@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ExecutiveReport(BaseModel):
@@ -51,6 +51,16 @@ class ViolationOutput(BaseModel):
     alerts: list[AlertCandidateItem]
 
 
+class MarkdownSkillOutput(BaseModel):
+    """Markdown 技能的通用 JSON 输出。
+
+    业务技能文档规定了输出内容，但没有要求所有技能使用同一种字段结构。
+    允许模型返回任意 JSON 对象，同时仍然保证顶层结果是对象。
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+
 OutputModel = TypeVar("OutputModel", bound=BaseModel)
 
 
@@ -60,6 +70,8 @@ class SkillDefinition:
     version: str
     output_model: type[BaseModel]
     prompt_prefix: str
+    title: str = ""
+    source_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

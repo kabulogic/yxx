@@ -1,3 +1,4 @@
+from feishu_ops.api.feishu_events import EventEnvelope
 from feishu_ops.delivery.cards import (
     AlertView,
     BatchView,
@@ -5,7 +6,6 @@ from feishu_ops.delivery.cards import (
     render_alert_card,
     render_result_card,
 )
-from feishu_ops.api.feishu_events import EventEnvelope
 from feishu_ops.delivery.sender import CardSender
 
 

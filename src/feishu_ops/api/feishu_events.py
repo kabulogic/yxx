@@ -94,16 +94,26 @@ def create_event_router(
                 raise HTTPException(status_code=401, detail=str(exc)) from exc
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        if session_factory is not None:
-            with session_factory() as session:
-                claimed = MessageEventRepository(session).claim(
-                    envelope.message_id,
-                    envelope.payload,
-                )
-            if not claimed:
-                return {"code": 0}
-
-        enqueue(envelope)
+        process_event(envelope, session_factory, enqueue)
         return {"code": 0}
 
     return router
+
+
+def process_event(
+    envelope: EventEnvelope,
+    session_factory: Callable[[], Session] | None,
+    enqueue: Callable[[EventEnvelope], None],
+) -> bool:
+    """Persist an event once and send newly claimed events to the queue."""
+    if session_factory is not None:
+        with session_factory() as session:
+            claimed = MessageEventRepository(session).claim(
+                envelope.message_id,
+                envelope.payload,
+            )
+        if not claimed:
+            return False
+
+    enqueue(envelope)
+    return True

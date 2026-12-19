@@ -1,8 +1,7 @@
-from celery import Celery
-from celery.schedules import crontab
+from celery import Celery  # type: ignore[import-untyped]
+from celery.schedules import crontab  # type: ignore[import-untyped]
 
 from feishu_ops.config import get_settings
-
 
 settings = get_settings()
 celery_app = Celery(
@@ -23,3 +22,6 @@ celery_app.conf.update(
         }
     },
 )
+
+# Import task registrations after the Celery application is configured.
+from feishu_ops.workers import tasks as _tasks  # noqa: F401

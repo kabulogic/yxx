@@ -8,6 +8,7 @@ WORKDIR /app
 COPY pyproject.toml .
 COPY src ./src
 COPY migrations ./migrations
+COPY docs/markdown ./docs/markdown
 COPY alembic.ini .
 
 RUN pip install --no-cache-dir .

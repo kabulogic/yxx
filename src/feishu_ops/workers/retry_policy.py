@@ -5,7 +5,6 @@ import httpx
 
 from feishu_ops.integrations.model_gateway import RetryableModelError
 
-
 Result = TypeVar("Result")
 
 

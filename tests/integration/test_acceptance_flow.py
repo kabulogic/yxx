@@ -17,7 +17,6 @@ from feishu_ops.persistence.models import Base
 from feishu_ops.validation.normalizer import normalize_batch
 from feishu_ops.validation.rules import validate_analysis
 
-
 ROOT = Path(__file__).parents[2]
 FIXTURE = ROOT / "tests" / "integration" / "fixtures" / "feishu_events" / "receive_text.json"
 
@@ -36,7 +35,11 @@ def session_factory():
 async def test_acceptance_duplicate_event() -> None:
     payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
     enqueued: list[str] = []
-    app = create_app(Settings(), session_factory(), lambda event: enqueued.append(event.message_id))
+    app = create_app(
+        Settings(feishu_event_encrypt_key=""),
+        session_factory(),
+        lambda event: enqueued.append(event.message_id),
+    )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         first = await client.post("/feishu/events", json=payload)
@@ -97,7 +100,15 @@ async def test_acceptance_high_risk_alert() -> None:
 def test_deployment_declares_runtime_services() -> None:
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 
-    for service in ("api:", "worker:", "beat:", "postgres:", "redis:", "minio:"):
+    for service in (
+        "api:",
+        "worker:",
+        "beat:",
+        "event_listener:",
+        "postgres:",
+        "redis:",
+        "minio:",
+    ):
         assert service in compose
 
 

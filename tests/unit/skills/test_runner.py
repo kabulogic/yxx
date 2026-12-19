@@ -1,11 +1,12 @@
 from datetime import date
+from pathlib import Path
 
 import pytest
 
 from feishu_ops.skills.contracts import SkillRunResult
 from feishu_ops.skills.runner import SkillRunner, UnvalidatedAnalysisError
 from feishu_ops.validation.normalizer import CanonicalAnalysis
-from feishu_ops.validation.rules import ValidationReport, ValidationIssue
+from feishu_ops.validation.rules import ValidationReport
 
 
 class FakeModelGateway:
@@ -60,6 +61,24 @@ async def test_skill_failure_does_not_delete_previous_result() -> None:
     second = await runner.run("executive_report", valid_report())
 
     assert first.output == second.previous_output
+
+
+def test_runner_loads_markdown_skills() -> None:
+    skills_path = Path(__file__).parents[3] / "docs" / "markdown"
+
+    runner = SkillRunner(FakeModelGateway(), skills_path=skills_path)
+
+    assert list(runner.markdown_definitions) == [
+        "skill_01",
+        "skill_02",
+        "skill_03",
+        "skill_04",
+        "skill_05",
+        "skill_06",
+        "skill_07",
+    ]
+    assert "SKILL-01" in runner.markdown_definitions["skill_01"].prompt_prefix
+    assert runner.markdown_definitions["skill_01"].version.startswith("markdown-")
 
 
 async def failing_generate_json(*args, **kwargs):

@@ -1,6 +1,5 @@
 from feishu_ops.skills.contracts import AccountDiagnosisOutput, SkillDefinition
 
-
 definition = SkillDefinition(
     name="account_diagnosis",
     version="1.0.0",

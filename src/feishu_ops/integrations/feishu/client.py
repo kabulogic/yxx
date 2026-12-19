@@ -1,3 +1,4 @@
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -25,9 +26,16 @@ class FeishuClient:
         response = await self._request(
             "POST",
             f"/open-apis/im/v1/messages?receive_id_type={receive_id_type}",
-            json={"receive_id": receive_id, "msg_type": msg_type, "content": content},
+            json={
+                "receive_id": receive_id,
+                "msg_type": msg_type,
+                "content": json.dumps(content, ensure_ascii=False, separators=(",", ":")),
+            },
         )
-        return response["data"]["message_id"]
+        message_id = response["data"].get("message_id")
+        if not isinstance(message_id, str):
+            raise TypeError("Feishu API response did not include a message ID")
+        return message_id
 
     async def reply_message(
         self,
@@ -38,15 +46,24 @@ class FeishuClient:
         response = await self._request(
             "POST",
             f"/open-apis/im/v1/messages/{message_id}/reply",
-            json={"msg_type": msg_type, "content": content},
+            json={
+                "msg_type": msg_type,
+                "content": json.dumps(content, ensure_ascii=False, separators=(",", ":")),
+            },
         )
-        return response["data"]["message_id"]
+        message_id = response["data"].get("message_id")
+        if not isinstance(message_id, str):
+            raise TypeError("Feishu API response did not include a message ID")
+        return message_id
 
     async def update_message(self, message_id: str, content: dict[str, Any]) -> None:
         await self._request(
             "PATCH",
             f"/open-apis/im/v1/messages/{message_id}",
-            json={"content": content, "msg_type": "interactive"},
+            json={
+                "content": json.dumps(content, ensure_ascii=False, separators=(",", ":")),
+                "msg_type": "interactive",
+            },
         )
 
     async def download_message_resource(
@@ -75,6 +92,8 @@ class FeishuClient:
         response = await self.client.request(method, url, headers=headers, **kwargs)
         response.raise_for_status()
         payload = response.json()
+        if not isinstance(payload, dict):
+            raise TypeError("Feishu API response was not a JSON object")
         if payload.get("code") != 0:
             raise RuntimeError(payload.get("msg", "Feishu API request failed"))
         return payload

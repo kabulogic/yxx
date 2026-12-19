@@ -1,6 +1,5 @@
 from feishu_ops.skills.contracts import ExecutiveReport, SkillDefinition
 
-
 definition = SkillDefinition(
     name="executive_report",
     version="1.0.0",

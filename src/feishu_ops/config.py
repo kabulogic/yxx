@@ -8,12 +8,19 @@ class Settings(BaseSettings):
     feishu_app_id: str = ""
     feishu_app_secret: str = ""
     feishu_event_encrypt_key: str = ""
+    feishu_management_chat_id: str = ""
+    feishu_boss_open_ids: str = ""
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/feishu_ops"
     redis_url: str = "redis://localhost:6379/0"
     object_store_bucket: str = "feishu-ops"
+    object_store_path: str = "/data/feishu-ops-objects"
     model_base_url: str = ""
     model_api_key: str = ""
     model_name: str = ""
+    model_timeout_seconds: float = 120.0
+    model_max_retries: int = 2
+    model_retry_backoff_seconds: float = 1.0
+    skills_path: str = "docs/markdown"
     vision_confidence_threshold: float = 0.85
 
     model_config = SettingsConfigDict(

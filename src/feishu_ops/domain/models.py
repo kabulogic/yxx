@@ -28,6 +28,10 @@ class Batch:
     tenant_key: str
     chat_id: str
     report_date: date
+    operator_open_id: str | None = None
+    team_name: str | None = None
+    team_source: str | None = None
+    team_status: str = "pending"
     status: BatchStatus = BatchStatus.COLLECTING
 
     def transition(self, new_status: BatchStatus) -> "Batch":

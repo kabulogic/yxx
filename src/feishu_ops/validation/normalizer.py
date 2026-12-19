@@ -10,9 +10,15 @@ from feishu_ops.extractors.image import ImageExtractionResult
 @dataclass
 class CanonicalAnalysis:
     report_date: date | None = None
+    team_name: str | None = None
     team_metrics: list[dict[str, Any]] = field(default_factory=list)
     account_metrics: list[dict[str, Any]] = field(default_factory=list)
     violation_records: list[dict[str, Any]] = field(default_factory=list)
+    anchor_list_metrics: list[dict[str, Any]] = field(default_factory=list)
+    anchor_overview_metrics: list[dict[str, Any]] = field(default_factory=list)
+    anchor_profile_metrics: list[dict[str, Any]] = field(default_factory=list)
+    session_metrics: list[dict[str, Any]] = field(default_factory=list)
+    monthly_revenue_metrics: list[dict[str, Any]] = field(default_factory=list)
     screenshot_metrics: list[dict[str, Any]] = field(default_factory=list)
     source_assets: list[str] = field(default_factory=list)
     validation_warnings: list[dict[str, Any]] = field(default_factory=list)
@@ -36,6 +42,22 @@ def normalize_batch(
                 analysis.team_metrics.extend(extraction.records)
             elif extraction.file_type is FileType.VIOLATION_DETAIL:
                 analysis.violation_records.extend(extraction.records)
+            elif extraction.file_type is FileType.ANCHOR_LIST:
+                analysis.anchor_list_metrics.extend(extraction.records)
+            elif extraction.file_type is FileType.ANCHOR_OVERVIEW:
+                analysis.anchor_overview_metrics.extend(extraction.records)
+            elif extraction.file_type is FileType.ANCHOR_PROFILE:
+                analysis.anchor_profile_metrics.extend(extraction.records)
+            elif extraction.file_type is FileType.SESSION_LIST:
+                analysis.session_metrics.extend(extraction.records)
+            elif extraction.file_type is FileType.MONTHLY_REVENUE:
+                analysis.monthly_revenue_metrics.extend(extraction.records)
+            for record in extraction.records:
+                team_name = record.get("team_name")
+                if isinstance(team_name, str) and team_name.strip():
+                    normalized_team_name = team_name.strip().splitlines()[0].strip()
+                    if normalized_team_name not in {"合计", "总计", "ID"} and not normalized_team_name.startswith("团播抖音"):
+                        analysis.team_name = normalized_team_name
             continue
 
         analysis.screenshot_metrics.extend(
@@ -63,9 +85,15 @@ def apply_field_confirmation(
 ) -> CanonicalAnalysis:
     updated = CanonicalAnalysis(
         report_date=analysis.report_date,
+        team_name=analysis.team_name,
         team_metrics=[*analysis.team_metrics],
         account_metrics=[*analysis.account_metrics],
         violation_records=[*analysis.violation_records],
+        anchor_list_metrics=[*analysis.anchor_list_metrics],
+        anchor_overview_metrics=[*analysis.anchor_overview_metrics],
+        anchor_profile_metrics=[*analysis.anchor_profile_metrics],
+        session_metrics=[*analysis.session_metrics],
+        monthly_revenue_metrics=[*analysis.monthly_revenue_metrics],
         screenshot_metrics=[dict(item) for item in analysis.screenshot_metrics],
         source_assets=[*analysis.source_assets],
         validation_warnings=[*analysis.validation_warnings],

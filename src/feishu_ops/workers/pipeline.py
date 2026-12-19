@@ -1,9 +1,8 @@
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import partial
 
-from feishu_ops.integrations.model_gateway import RetryableModelError
 from feishu_ops.workers.retry_policy import RetryPolicy
-
 
 Stage = Callable[[str], Awaitable[None]]
 
@@ -41,8 +40,8 @@ class AnalysisPipeline:
             if name in completed:
                 continue
             try:
-                await self.retry_policy.run(lambda: stage(batch_id))
-            except Exception as exc:
+                await self.retry_policy.run(partial(stage, batch_id))
+            except Exception as exc:  # noqa: BLE001 - stage failures are recorded
                 return PipelineResult(
                     batch_id=batch_id,
                     status="partial_failed",

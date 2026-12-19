@@ -10,6 +10,8 @@ services:
     command: uvicorn feishu_ops.main:app --host 0.0.0.0 --port 8000
     ports:
       - "8000:8000"
+    volumes:
+      - object-store-data:/data/feishu-ops-objects
     depends_on:
       postgres:
         condition: service_healthy
@@ -27,6 +29,25 @@ services:
       REDIS_URL: redis://redis:6379/0
       OBJECT_STORE_BUCKET: feishu-ops
     command: celery -A feishu_ops.workers.celery_app:celery_app worker --loglevel=INFO
+    volumes:
+      - object-store-data:/data/feishu-ops-objects
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  event_listener:
+    build: .
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/feishu_ops
+      REDIS_URL: redis://redis:6379/0
+    command: python -m feishu_ops.integrations.feishu.long_connection
+    restart: unless-stopped
+    volumes:
+      - object-store-data:/data/feishu-ops-objects
     depends_on:
       postgres:
         condition: service_healthy
@@ -81,3 +102,4 @@ services:
 volumes:
   postgres-data:
   minio-data:
+  object-store-data:

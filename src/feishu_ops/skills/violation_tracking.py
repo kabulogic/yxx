@@ -1,6 +1,5 @@
 from feishu_ops.skills.contracts import SkillDefinition, ViolationOutput
 
-
 definition = SkillDefinition(
     name="violation_tracking",
     version="1.0.0",
