@@ -22,6 +22,8 @@ class FeishuClient:
         receive_id: str,
         content: dict[str, Any],
         msg_type: str = "interactive",
+        *,
+        idempotency_key: str | None = None,
     ) -> str:
         response = await self._request(
             "POST",
@@ -30,6 +32,7 @@ class FeishuClient:
                 "receive_id": receive_id,
                 "msg_type": msg_type,
                 "content": json.dumps(content, ensure_ascii=False, separators=(",", ":")),
+                **({"uuid": idempotency_key} if idempotency_key else {}),
             },
         )
         message_id = response["data"].get("message_id")
@@ -84,6 +87,17 @@ class FeishuClient:
         )
         response.raise_for_status()
         return response
+
+    async def upload_image(self, image: bytes) -> str:
+        response = await self._request(
+            "POST", "/open-apis/im/v1/images",
+            data={"image_type": "message"},
+            files={"image": ("celebration.png", image, "image/png")},
+        )
+        key = response["data"].get("image_key")
+        if not isinstance(key, str) or not key:
+            raise TypeError("Feishu API response did not include an image key")
+        return key
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
         token = await self.token_provider.get_token()

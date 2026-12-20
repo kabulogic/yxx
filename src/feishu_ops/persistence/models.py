@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Date, DateTime, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Date, DateTime, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from feishu_ops.domain.enums import BatchStatus
@@ -155,6 +155,7 @@ class ToolCallModel(Base):
 
 class ArtifactModel(Base):
     __tablename__ = "artifacts"
+    __table_args__ = (Index("ix_artifact_team_lookup", "tenant_key", "team_id", "artifact_type", "business_date"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     artifact_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
@@ -171,6 +172,8 @@ class ArtifactModel(Base):
     object_key: Mapped[str] = mapped_column(String(1024))
     recognition_status: Mapped[str] = mapped_column(String(32), default="pending")
     validation_status: Mapped[str] = mapped_column(String(32), default="pending")
+    canonical_data: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    session_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
@@ -198,3 +201,42 @@ class DailySubmissionModel(Base):
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class PiTeamModel(Base):
+    __tablename__ = "pi_teams"
+    __table_args__ = (UniqueConstraint("tenant_key", "name", name="uq_pi_team_name"),)
+
+    tenant_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    team_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    active: Mapped[bool] = mapped_column(default=True)
+    guarantee_sound_waves: Mapped[int | None] = mapped_column(nullable=True)
+    reminder_operator_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    reminder_chat_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+
+class PiConversationModel(Base):
+    __tablename__ = "pi_conversations"
+
+    tenant_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    operator_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    team_id: Mapped[str] = mapped_column(String(128))
+    selection_order: Mapped[str] = mapped_column(String(160))
+    session_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    session_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    session_order: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    session_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class PiDeliveryModel(Base):
+    __tablename__ = "pi_deliveries"
+
+    delivery_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_key: Mapped[str] = mapped_column(String(128))
+    team_id: Mapped[str] = mapped_column(String(128))
+    business_date: Mapped[date] = mapped_column(Date)
+    kind: Mapped[str] = mapped_column(String(32))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)

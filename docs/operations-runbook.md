@@ -13,10 +13,10 @@
 ```bash
 docker compose up -d postgres redis minio
 docker compose run --rm api alembic upgrade head
-docker compose up -d api worker beat event_listener
-
-`event_listener` 使用飞书长连接接收消息，不需要公网回调地址。启动前需要在飞书应用中选择「使用长连接接收事件」，并发布应用版本。
+docker compose up -d api worker beat event_listener pi-agent
 ```
+
+`event_listener` 使用飞书长连接接收消息。启动前在飞书应用中选择「使用长连接接收事件」，并发布应用版本。文本交给 Pi 对话，CSV、XLSX 和图片交给 Pi 识别并归档。
 
 ## 健康检查
 
@@ -30,14 +30,19 @@ GET http://localhost:8000/healthz
 
 在本地 `.env` 中填写应用 ID、应用密钥、事件加密 Key、模型服务地址、模型 API Key 和模型名称。`.env` 已被 Git 忽略，密钥不得写入代码、示例文件或日志。
 
-运营管理群和老板日报接收人通过以下配置设置。`FEISHU_MANAGEMENT_CHAT_ID` 是机器人所在管理群的 `chat_id`，`FEISHU_BOSS_OPEN_IDS` 使用逗号分隔的老板 `open_id`。
+Pi 的接入和业务 Skill 从 `pi-runtime/resources/skills/` 加载。团队和权限按飞书事件的 `tenant_key` 配置。操作员和运营总监使用该飞书应用下的 `open_id`。
 
-```env
-FEISHU_MANAGEMENT_CHAT_ID=oc_xxx
-FEISHU_BOSS_OPEN_IDS=ou_xxx,ou_yyy
-```
+| 表 | 配置项 |
+| --- | --- |
+| `pi_teams` | 配置 `tenant_key`、稳定的 `team_id`、飞书选队时输入的 `name`、`active=true`。可填写当月同口径的 `guarantee_sound_waves`。 |
+| `operator_permissions` | 按租户、人员和 `team_scope` 授予 `artifact/analyze`。 |
+| `operator_permissions` | 为需要归档和接收分析的运营人员分别配置 `performance`、`sessions`、`screenshots` 的 `write`、`read`、`send`。 |
+| `pi_teams` | 缺报收件人使用 `reminder_operator_id`。如需转发到经确认的同租户管理群，同时填写 `reminder_chat_id`。 |
+| `operator_permissions` | 缺报收件人需要目标团队的 `submission/send` 权限。 |
 
-AI 运营技能从 `docs/markdown/` 加载。需要使用其他目录时，在 `.env` 中设置 `SKILLS_PATH`，目录中的每个文件都应以 `# SKILL-编号：标题` 开头。
+配置完成后，运营人员向机器人发送 `当前团队：团队名`。收到确认后可上传表格或截图。团队选择随人员和会话保存。截图请先上传带开播时间的单场流量明细，收到确认后在同一会话上传同场粉丝列表。完整业务结果私发给发起人。喜报使用飞书消息图片上传权限。
+
+可将本地素材文件夹压成 ZIP 后作为一个飞书文件发送。Pi 按内容识别包内的表格和图片，同场的多页粉丝截图合并分析。一个包包含多场时，请把每场的流量明细和粉丝截图放在各自的子文件夹。每包最多 60 个文件，ZIP 最大 32 MB，解压后最大 64 MB，单个素材最大 8 MB。直接发飞书文件夹时，机器人会提示改发 ZIP。飞书的文件夹事件只提供名称和 Key，开放接口无法通过该 Key 下载目录内容。
 
 事件订阅地址使用
 
@@ -45,11 +50,7 @@ AI 运营技能从 `docs/markdown/` 加载。需要使用其他目录时，在 `
 https://<public-host>/feishu/events
 ```
 
-卡片回调地址使用
-
-```text
-https://<public-host>/feishu/card-actions
-```
+在飞书开放平台的应用机器人配置中新增底部菜单项「上传素材」，选择推送事件，事件 Key 为 `upload_materials`。在「事件订阅」中添加「机器人自定义菜单事件」`application.bot.menu_v6`，在「回调订阅」中选择使用长连接并添加「卡片回传交互」`card.action.trigger`。发布应用版本后，在机器人私聊点击菜单即可填写团名。确认后原卡片会显示当前账号可提交的素材，附件从同一个聊天输入框上传。
 
 ## 迁移和发布
 
@@ -62,11 +63,10 @@ ruff check .
 mypy src
 ```
 
-## 失败批次处理
+## 失败任务处理
 
-批次进入 `partial_failed` 或 `failed` 后，先查看批次日志中的失败阶段和错误码。资源下载失败最多重试 3 次，模型调用失败最多重试 2 次。已完成阶段会被复用，不会重复下载或重复发送结果。
+查看 Worker 日志和 AgentRun 状态定位失败。附件识别失败时，通过飞书重新上传以重试。历史批次可通过 `batch_id` 查询，其中 `partial_failed` 或 `failed` 表示旧任务当时的执行结果。
 
-可以使用 `重新分析 batch_id` 重新提交批次。低置信度图片字段需要先通过飞书确认卡片修正，再重新执行校验和 Skill。
 
 ## 日志定位
 
@@ -80,7 +80,9 @@ mypy src
 
 ## 定时报告
 
-Celery Beat 按 `Asia/Shanghai` 时区每天 10:00 调度经营报告。报告只读取状态为 `completed` 的批次。不完整批次会在卡片中显示缺失信息，并等待补传或重新分析。
+Celery Beat 按 `TIMEZONE=Asia/Shanghai` 每天 20:00 检查各启用团队当日的业绩表、场次列表和同场三类截图。按团队、日期和缺项去重，通过各团队配置的总监或管理群发送缺报卡片。有明确补报需求时，可向 `feishu_ops.check_pi_missing_submissions` 任务传入 `YYYY-MM-DD` 重查。
+
+迁移前的素材识别记录可用于查看来源。用于分析和缺报校验的业务数据需通过 Pi 归档并确认团队和业务日期。首轮上线可补传同团队近三天的场次和首次送礼素材。粉丝截图的稳定身份、打赏数值、历史覆盖或列表完整性不足时，卡片会标记返场复送率待确认。
 
 ## 数据和密钥
 

@@ -1,0 +1,296 @@
+import json
+from datetime import date, timedelta
+from io import BytesIO
+from zipfile import ZipFile
+
+import httpx
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from feishu_ops.api.feishu_events import EventEnvelope
+from feishu_ops.application.agent_attachments import AgentAttachmentService
+from feishu_ops.application.agent_requests import build_agent_request
+from feishu_ops.application.agent_runtime import AgentRunService
+from feishu_ops.application.pi_context import event_order, select_team
+from feishu_ops.extractors.attachment_archive import ArchiveError, read_attachment_archive
+from feishu_ops.persistence.models import (
+    AgentRunModel,
+    ArtifactModel,
+    Base,
+    DailySubmissionModel,
+    PiDeliveryModel,
+    PiTeamModel,
+)
+from feishu_ops.persistence.repositories import OperatorPermissionRepository
+from feishu_ops.scheduler.pi_missing_submissions import send_missing_submissions
+
+DAY = date(2026, 12, 19)
+
+
+class FakeFeishu:
+    def __init__(self):
+        self.blobs = {}
+        self.messages = []
+        self.images = []
+
+    async def download_message_resource(self, message_id, key, resource_type):
+        return httpx.Response(200, content=self.blobs[key])
+
+    async def send_message(self, recipient_type, recipient, content, **options):
+        self.messages.append((recipient_type, recipient, content, options))
+        return f"response-{len(self.messages)}"
+
+    async def upload_image(self, content):
+        assert content.startswith(b"\x89PNG\r\n\x1a\n")
+        self.images.append(content)
+        return "image_key"
+
+
+class FakePi:
+    def __init__(self):
+        self.recognitions = {}
+        self.skills = []
+
+    async def run(self, request):
+        if "business_analysis" in request:
+            skill = request["business_analysis"]
+            self.skills.append(skill["skill"])
+            return {"text": json.dumps({"actions": skill["actions"]}), "status": "completed"}
+        assert request["team_id"] == "t1"
+        name = request["attachments"][0]["file_name"]
+        return {"text": json.dumps(self.recognitions[name]), "status": "completed"}
+
+
+def event(number, content, message_type="text", tenant="tenant-1", operator="ou-owner"):
+    return EventEnvelope(
+        f"ev-{number}", "im.message.receive_v1", "app", tenant, f"om-{number}",
+        "chat-1", "p2p", message_type, json.dumps(content),
+        {"event": {"message": {"create_time": str(1_800_000_000_000 + number)}}},
+        sender_open_id=operator,
+    )
+
+
+async def test_three_pi_skills_and_20h_reminder(tmp_path):
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions() as session:
+        session.add_all([
+            PiTeamModel(
+                tenant_key="tenant-1", team_id="t1", name="星光团", guarantee_sound_waves=450000,
+                reminder_operator_id="ou-director", reminder_chat_id="oc-private",
+            ),
+            PiTeamModel(tenant_key="tenant-2", team_id="t1", name="星光团"),
+        ])
+        session.commit()
+        permissions = OperatorPermissionRepository(session)
+        permissions.grant("tenant-1", "ou-owner", "operator", "artifact", ["analyze"], ["t1"])
+        for dataset in ("performance", "sessions", "screenshots"):
+            permissions.grant(
+                "tenant-1", "ou-owner", "operator", dataset, ["write", "read", "send"], ["t1"],
+            )
+        permissions.grant("tenant-1", "ou-director", "director", "submission", ["send"], ["t1"])
+        selection = event(1, {"text": "当前团队：星光团"})
+        selected = select_team(
+            session, build_agent_request(selection, "team-selection"), event_order(selection),
+        )
+        assert selected and selected.team_name == "星光团"
+        session.commit()
+    runtime = AgentRunService(sessions)
+    assert runtime.create_from_event(event(2, {"text": "你好"})).team_id == "t1"
+    assert runtime.create_from_event(event(3, {"text": "你好"}, tenant="tenant-2")).team_id is None
+    assert runtime.create_from_event(event(4, {"text": "你好"}, operator="ou-other")).team_id is None
+
+    feishu, pi = FakeFeishu(), FakePi()
+    service = AgentAttachmentService(sessions, feishu, pi, tmp_path)
+
+    async def upload(index, name, content, recognition, is_image=False):
+        feishu.blobs[name] = content
+        pi.recognitions[name] = recognition
+        key = "image_key" if is_image else "file_key"
+        incoming = event(index, {key: name, "file_name": name}, "image" if is_image else "file")
+        await service.handle(incoming)
+        return incoming
+
+    mapping = {"table": "CSV", "header_row": 0, "date_column": 0, "value_columns": [1]}
+    performance = {"artifact_type": "performance_csv"}
+    history = "2026-12-18,1\n" * 30
+    await upload(10, "p.csv", ("日期,当日音浪\n" + history + f"{DAY},300000\n").encode(), performance)
+    assert not feishu.images
+    upper = await upload(
+        11, "p2.csv", ("日期,当日音浪\n" + history + f"{DAY},300001\n").encode(), performance,
+    )
+    paid_messages = len(feishu.messages)
+    await service.handle(upper)
+    assert len(feishu.messages) == paid_messages
+    assert len(feishu.images) == 1
+    feishu.blobs["same-performance.csv"] = feishu.blobs["p2.csv"]
+    await service.handle(event(
+        12, {"file_key": "same-performance.csv", "file_name": "same-performance.csv"}, "file",
+    ))
+    assert len(feishu.messages) == paid_messages + 1
+    assert "已复用归档数据" in str(feishu.messages[-1][2])
+
+    session_mapping = {
+        "artifact_type": "session_list_csv", "mapping": {**mapping, "label_column": 2},
+    }
+    for offset, value in ((3, 1000), (2, 1000), (1, 1000), (0, 300)):
+        day = DAY - timedelta(days=offset)
+        await upload(
+            20 - offset, f"session-{day}.csv",
+            f"直播开始时间,进房人数,标题\n{day} 9:30:00,{value},晚场\n".encode(),
+            session_mapping,
+        )
+
+    png = b"\x89PNG\r\n\x1a\n"
+    for offset in (3, 2, 1):
+        day = DAY - timedelta(days=offset)
+        await upload(30 - offset, f"first-{day}.png", png + str(day).encode(), {
+            "artifact_type": "first_gift_fans_image", "session_start": f"{day}T10:00:00",
+            "fans": [{"fan_id": "a"}, {"fan_id": "b"}], "fans_complete": True,
+        }, True)
+    await upload(32, "traffic.png", png + b"traffic", {
+        "artifact_type": "traffic_detail_image", "session_start": f"{DAY}T10:00:00",
+        "business_date": str(DAY), "traffic": 250,
+    }, True)
+    await upload(33, "fans.png", png + b"fans", {
+        "artifact_type": "like_tipping_fans_image", "fans_complete": True,
+        "fans": [{"fan_id": "a", "gift_amount": 5}, {"fan_id": "c", "likes": 200, "gift_amount": 0}],
+    }, True)
+
+    assert await send_missing_submissions(sessions, feishu, DAY) == 1
+    assert await send_missing_submissions(sessions, feishu, DAY) == 0
+    assert feishu.messages[-1][:2] == ("chat_id", "oc-private")
+    assert "首次送礼" in json.dumps(feishu.messages[-1][2], ensure_ascii=False)
+    assert "业绩表" not in json.dumps(feishu.messages[-1][2], ensure_ascii=False)
+    await upload(34, "today-first.png", png + b"first", {
+        "artifact_type": "first_gift_fans_image", "fans": [{"nickname": "粉丝"}],
+    }, True)
+    assert await send_missing_submissions(sessions, feishu, DAY) == 0
+
+    with sessions() as session:
+        assert len(list(session.scalars(select(ArtifactModel).where(
+            ArtifactModel.artifact_type == "performance_csv",
+        )))) == 2
+        outputs = {row.kind: row.payload for row in session.scalars(
+            select(PiDeliveryModel).where(PiDeliveryModel.business_date == DAY).order_by(
+                PiDeliveryModel.kind,
+            ),
+        )}
+        reports = list(session.scalars(select(PiDeliveryModel).where(
+            PiDeliveryModel.kind == "performance-trend", PiDeliveryModel.business_date == DAY,
+        )))
+        assert sorted(row.payload["result"]["monthly_cumulative_sound_waves"] for row in reports) == [
+            300030, 300031,
+        ]
+        assert outputs["session-traffic-trend"]["result"]["trend_status"] == "down"
+        assert outputs["session-traffic-trend"]["result"]["history_days"] == 3
+        assert outputs["return-gift-potential-fans"]["result"]["return_gift_rate"] == 0.5
+        assert outputs["return-gift-potential-fans"]["result"]["potential_fans"][0]["name"] == "c"
+        assert set(session.scalars(select(DailySubmissionModel.status).where(
+            DailySubmissionModel.tenant_key == "tenant-1", DailySubmissionModel.business_date == DAY
+        ))) == {"valid"}
+        assert session.scalar(select(AgentRunModel).where(AgentRunModel.message_id == "om-33")).status == "completed"
+    assert set(pi.skills) == {"performance-trend", "session-traffic-trend", "return-gift-potential-fans"}
+
+
+async def test_folder_archive_merges_screenshot_pages_and_replays_safely(tmp_path, monkeypatch):
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    selection = event(1, {"text": "当前团队：星光团"})
+    with sessions() as session:
+        session.add(PiTeamModel(tenant_key="tenant-1", team_id="t1", name="星光团"))
+        session.commit()
+        permissions = OperatorPermissionRepository(session)
+        permissions.grant("tenant-1", "ou-owner", "operator", "artifact", ["analyze"], ["t1"])
+        permissions.grant(
+            "tenant-1", "ou-owner", "operator", "screenshots", ["write", "read", "send"], ["t1"],
+        )
+        selected = select_team(
+            session, build_agent_request(selection, "select-team"), event_order(selection),
+        )
+        assert selected and selected.team_name == "星光团"
+        session.commit()
+
+    class RateLimitedPi(FakePi):
+        rate_limited = False
+
+        async def run(self, request):
+            if not self.rate_limited:
+                self.rate_limited = True
+                response = httpx.Response(429, request=httpx.Request("POST", "http://pi.test/agent/run"))
+                response.raise_for_status()
+            return await super().run(request)
+
+    monkeypatch.setattr(
+        "feishu_ops.application.agent_attachments.ARCHIVE_RATE_LIMIT_DELAYS", (0,),
+    )
+    feishu, pi = FakeFeishu(), RateLimitedPi()
+    archive = BytesIO()
+    names = [
+        "早场/点赞2.png", "早场/点赞1.png", "早场/首次送礼.png", "早场/流量.png",
+        "晚场/流量2.png", "无法归场.png",
+    ]
+    with ZipFile(archive, "w") as package:
+        for name in names:
+            package.writestr(name, b"\x89PNG\r\n\x1a\n" + name.encode())
+        package.writestr("早场/备注.txt", "ignored")
+    feishu.blobs["folder.zip"] = archive.getvalue()
+    pi.recognitions.update({
+        "流量.png": {"artifact_type": "traffic_detail_image", "session_start": f"{DAY}T10:00:00", "traffic": 250},
+        "流量2.png": {"artifact_type": "traffic_detail_image", "session_start": f"{DAY}T20:00:00", "traffic": 400},
+        "首次送礼.png": {"artifact_type": "first_gift_fans_image", "fans": [{"nickname": "小舟"}]},
+        "点赞1.png": {"artifact_type": "like_tipping_fans_image", "fans": [{"nickname": "小舟", "likes": 50}]},
+        "点赞2.png": {"artifact_type": "like_tipping_fans_image", "fans": [{"nickname": "小林", "likes": 200}]},
+        "无法归场.png": {"artifact_type": "like_tipping_fans_image", "fans": [{"nickname": "路人", "likes": 200}]},
+    })
+    upload = event(10, {"file_key": "folder.zip", "file_name": "场次截图.zip"}, "file")
+    service = AgentAttachmentService(sessions, feishu, pi, tmp_path)
+    await service.handle(upload)
+    await service.handle(upload)
+    assert [message[2]["header"]["title"]["content"] for message in feishu.messages] == [
+        "文件夹处理结果", "返场复送与潜力粉丝",
+    ]
+    assert pi.skills == ["return-gift-potential-fans"]
+    with sessions() as session:
+        run = session.scalar(select(AgentRunModel))
+        assert "已归档 **5** 项 · 待确认 **1** 项 · 跳过 **1** 项" in run.result_payload["receipt"]
+        assert len(run.request_payload["archive_members"]) == 5
+        assert session.scalar(select(DailySubmissionModel)).status == "valid"
+        assert len(list(session.scalars(select(ArtifactModel)))) == 6
+        result = session.scalar(select(PiDeliveryModel)).payload["result"]
+        assert [fan["name"] for fan in result["potential_fans"]] == ["小林", "小舟"]
+
+    complete_archive = BytesIO()
+    with ZipFile(complete_archive, "w") as package:
+        for name in names[:-1]:
+            package.writestr(name, b"\x89PNG\r\n\x1a\n" + name.encode())
+    feishu.blobs["complete.zip"] = complete_archive.getvalue()
+    pi.recognitions["点赞2.png"]["fans"] = [{"nickname": "小林新版", "likes": 220}]
+    await service.handle(event(11, {"file_key": "complete.zip", "file_name": "complete.zip"}, "file"))
+    assert pi.skills == ["return-gift-potential-fans", "return-gift-potential-fans"]
+    with sessions() as session:
+        recent = list(session.scalars(select(PiDeliveryModel).where(
+            PiDeliveryModel.kind == "return-gift-potential-fans",
+        )))
+        assert {"小林新版", "小舟"} in [
+            {fan["name"] for fan in row.payload["result"]["potential_fans"]} for row in recent
+        ]
+        artifact_ids = set(session.scalars(select(ArtifactModel.artifact_id)))
+    pi.recognitions.clear()
+    sent = len(feishu.messages)
+    await service.handle(event(12, {"file_key": "complete.zip", "file_name": "renamed.zip"}, "file"))
+    assert len(feishu.messages) == sent + 1
+    assert "已复用 **5** 项" in str(feishu.messages[-1][2])
+    with sessions() as session:
+        assert set(session.scalars(select(ArtifactModel.artifact_id))) == artifact_ids
+
+
+def test_rejects_unsafe_archive_members():
+    archive = BytesIO()
+    with ZipFile(archive, "w") as package:
+        package.writestr("../image.png", b"image")
+    with pytest.raises(ArchiveError, match="无效路径"):
+        read_attachment_archive(archive.getvalue())

@@ -16,10 +16,10 @@ celery_app.conf.update(
     timezone=settings.timezone,
     enable_utc=True,
     beat_schedule={
-        "daily-operations-report": {
-            "task": "feishu_ops.daily_report",
-            "schedule": crontab(minute=0, hour=10),
-        }
+        "pi-missing-submissions-at-20": {
+            "task": "feishu_ops.check_pi_missing_submissions",
+            "schedule": crontab(hour=20, minute=0),
+        },
     },
 )
 

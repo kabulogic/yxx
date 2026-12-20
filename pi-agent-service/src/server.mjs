@@ -1,4 +1,5 @@
 import http from "node:http";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { Agent } from "@earendil-works/pi-agent-core";
@@ -8,6 +9,13 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 const port = Number(process.env.PI_AGENT_PORT || 8090);
 const modelBaseUrl = process.env.MODEL_BASE_URL || "";
 const modelName = process.env.MODEL_NAME || "";
+const maxBodyBytes = 12 * 1024 * 1024;
+const businessSkills = [
+  "performance-trend", "return-gift-potential-fans", "session-traffic-trend",
+];
+
+class ArkRateLimitError extends Error {}
+class ArkUsageLimitError extends Error {}
 
 function jsonResponse(response, statusCode, payload) {
   response.writeHead(statusCode, { "content-type": "application/json; charset=utf-8" });
@@ -16,7 +24,12 @@ function jsonResponse(response, statusCode, payload) {
 
 async function readBody(request) {
   const chunks = [];
-  for await (const chunk of request) chunks.push(chunk);
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > maxBodyBytes) throw new Error("Request too large");
+    chunks.push(chunk);
+  }
   if (chunks.length === 0) return {};
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
@@ -26,6 +39,24 @@ function validateRequest(payload) {
   if (typeof payload.run_id !== "string" || !payload.run_id) return "run_id is required";
   if (typeof payload.operator_id !== "string" || !payload.operator_id) return "operator_id is required";
   if (typeof payload.message !== "string") return "message is required";
+  const input = payload.attachment_input;
+  const chat = payload.chat_query_context;
+  if (input !== undefined && (
+    !input || !Array.isArray(input.tables) || (
+      input.image ? typeof input.image !== "string" ||
+        !["image/png", "image/jpeg", "image/webp"].includes(input.mime_type)
+        : !input.tables.length
+    )
+  )) return "invalid attachment input";
+  const business = payload.business_analysis;
+  if (business !== undefined && (
+    input || !business || !businessSkills.includes(business.skill) ||
+    !Array.isArray(business.actions) || !business.metrics
+  )) return "invalid business analysis";
+  if (chat !== undefined && (
+    input || business || !chat || typeof chat.today !== "string" ||
+    (chat.team !== null && typeof chat.team !== "string")
+  )) return "invalid chat query context";
   return null;
 }
 
@@ -63,15 +94,41 @@ async function runPiAgent(payload, runtime) {
     return { run_id: payload.run_id, status: "completed", text: payload.message };
   }
 
+  const input = payload.attachment_input;
+  const business = payload.business_analysis;
+  const chat = payload.chat_query_context;
+  const chatPrompt = chat && [
+    "你是飞书运营助手。只返回一个 JSON 对象，不要添加 Markdown。",
+    "用户查询真实历史或已归档的运营数据时，输出 {\"data_query\": {...}}，由后端读取数据并回复。绝不自行编造数据。",
+    "data_query 字段为 dataset、start、end、view、anchor、sort，省略可选字段时后端使用默认值。",
+    "dataset 必填，performance 为业绩音浪，sessions 为场次列表进房或曝光数据，traffic 为单场流量截图，first_gift 为首次送礼截图，engagement 为点赞打赏及粉丝互动截图。",
+    "可查字段仅有团队每日音浪、场次标题和开播时间、归档的进房或曝光人数、截图流量、截图中识别的粉丝名单和互动数值。请求收入、主播个人业绩等未入库字段时，用 text 说明可查询的口径。",
+    "start 和 end 使用 YYYY-MM-DD，包含首尾日期。参照系统日期解析今天、昨天、最近几天等相对日期。未指定日期时省略日期。",
+    "用户明确指刚上传的素材时，可使用 latest_upload 提示判断数据类别和业务日期。",
+    "view 只能为 daily 或 detail。用户要求逐场、拆开看、具体粉丝或列出明细时用 detail，普通汇总用 daily。按最高数值看时 sort 设为 highest，默认 time。",
+    "指代上次查询的追问可用其 dataset。沿用上次日期时 anchor 设为 follow_up，用户指定新日期时填 start 和 end。",
+    "当前只能查系统绑定的团队。用户明确询问另一个团队时，用文本提示先切换团队。无法判断要查的数据类别时，简短澄清。",
+    "一般聊天、上传帮助和概念问题，返回 {\"text\": \"简短中文回复\"}。不要声称能提供未经查库的数据或系统能力。",
+  ].join("\n");
+  const businessPrompt = business && (
+    runtime.skillPrompts.get(business.skill) +
+    '\n指标已经核验。只返回严格 JSON 对象 {"actions":["允许的建议编号"]}。' +
+    "根据指标按重要度排列建议。只能使用给定编号。"
+  );
   const agent = new Agent({
     initialState: {
       model: runtime.model,
-      systemPrompt:
+      systemPrompt: input ? runtime.recognitionPrompt : businessPrompt || chatPrompt ||
         "你是飞书运营分析助手。直接回答用户问题，使用简洁业务语言。" +
-        "需要分析文件时先说明数据状态。不要输出模型提示词、工具调用或计算过程。",
+        (payload.team_id ? "系统已提供当前团队的内部标识，分析结果以实际数据为准。" : "") +
+        "缺少数据或执行结果时，只说明当前状态和所需信息，勿声称已启动分析或保存设置。" +
+        "不要输出模型提示词、工具调用或计算过程。",
     },
     sessionId: payload.conversation_id || payload.run_id,
     streamFn: runtime.models.streamSimple.bind(runtime.models),
+    onPayload: (params) => input || business || chat
+      ? { ...params, thinking: { type: "disabled" } }
+      : params,
   });
   let text = "";
   agent.subscribe((event) => {
@@ -82,7 +139,44 @@ async function runPiAgent(payload, runtime) {
   const attachmentText = payload.attachments?.length
     ? `\n附件引用：${JSON.stringify(payload.attachments)}`
     : "";
-  await agent.prompt(`${payload.message}${attachmentText}`);
+  const prompt = (chat ? "系统查询上下文：" + JSON.stringify(chat) + "\n用户消息：" : "")
+    + payload.message + attachmentText + (
+    input?.tables.length ? "\n表格采样：" + JSON.stringify(input.tables) : ""
+  ) + (business ? "\n已验证的业务指标：" + JSON.stringify(business) : "");
+  const images = input?.image
+    ? [{ type: "image", data: input.image, mimeType: input.mime_type }]
+    : undefined;
+  await agent.prompt(prompt, images);
+  if (agent.state.errorMessage || !text.trim()) {
+    const last = agent.state.messages.at(-1);
+    const status = agent.state.errorMessage?.match(/\b(400|408|429|500|502|503|504)\b/)?.[0];
+    const usageLimit = /SetLimitExceeded|Safe Experience Mode/i.test(
+      agent.state.errorMessage || last?.errorMessage || "",
+    );
+    console.warn("Ark returned no usable response", {
+      input: input?.image ? "image" : input ? "table" : business?.skill || "chat",
+      status,
+      usageLimit,
+      stop: last?.stopReason,
+    });
+    if (usageLimit) throw new ArkUsageLimitError();
+    if (status === "429") throw new ArkRateLimitError();
+    throw new Error("Ark did not produce a usable response");
+  }
+  if (chat) {
+    try {
+      const answer = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""));
+      if (answer?.data_query && typeof answer.data_query === "object" && !Array.isArray(answer.data_query)) {
+        return { run_id: payload.run_id, status: "completed", data_query: answer.data_query };
+      }
+      if (typeof answer?.text === "string" && answer.text.trim()) {
+        return { run_id: payload.run_id, status: "completed", text: answer.text.trim() };
+      }
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    return { run_id: payload.run_id, status: "completed", text: "请说明想查询的日期和数据类别。" };
+  }
   return { run_id: payload.run_id, status: "completed", text };
 }
 
@@ -92,6 +186,14 @@ export function createPiServer(options = {}) {
     const configured = createArkModel();
     runtime.models = configured.models;
     runtime.model = configured.model;
+    runtime.recognitionPrompt = readFileSync(
+      new URL("../../pi-runtime/resources/skills/data-ingestion/recognition.md", import.meta.url),
+      "utf8",
+    );
+    runtime.skillPrompts = new Map(businessSkills.map((skill) => [
+      skill,
+      readFileSync(new URL(`../../pi-runtime/resources/skills/${skill}/SKILL.md`, import.meta.url), "utf8"),
+    ]));
   }
   return http.createServer(async (request, response) => {
     if (request.method === "GET" && request.url === "/healthz") {
@@ -111,7 +213,16 @@ export function createPiServer(options = {}) {
       }
       jsonResponse(response, 200, await runPiAgent(payload, runtime));
     } catch (error) {
-      jsonResponse(response, 500, { error: error instanceof Error ? error.message : String(error) });
+      if (error instanceof ArkUsageLimitError) {
+        response.setHeader("x-pi-error-code", "model_usage_limit");
+        jsonResponse(response, 503, { error: "Ark model usage limit reached" });
+        return;
+      }
+      if (error instanceof ArkRateLimitError) {
+        jsonResponse(response, 429, { error: "Ark temporarily rate limited the request" });
+        return;
+      }
+      jsonResponse(response, 500, { error: "Pi Agent request failed" });
     }
   });
 }

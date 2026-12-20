@@ -65,7 +65,7 @@ def build_agent_request(
         chat_id=event.chat_id,
         chat_type=event.chat_type,
         message_id=event.message_id,
-        message=_message_text(event.content),
+        message=_message_text(event.content, rich_text=event.message_type == "post"),
         attachments=tuple(attachments or []),
         business_date=business_date,
         team_id=team_id,
@@ -73,11 +73,36 @@ def build_agent_request(
     )
 
 
-def _message_text(content: str) -> str:
+def _message_text(content: str, *, rich_text: bool = False) -> str:
     try:
         decoded = json.loads(content)
     except json.JSONDecodeError:
-        return content
+        return "" if rich_text else content
+    if rich_text:
+        return _post_text(decoded)
     if isinstance(decoded, dict) and isinstance(decoded.get("text"), str):
-        return decoded["text"].strip()
+        return str(decoded["text"]).strip()
     return str(decoded)
+
+
+def _post_text(post: Any) -> str:
+    if not isinstance(post, dict):
+        return ""
+    rows = post.get("content_v2", post.get("content"))
+    if not isinstance(rows, list):
+        return ""
+    title = post.get("title")
+    lines = [title] if isinstance(title, str) and title.strip() else []
+    for row in rows:
+        if not isinstance(row, list):
+            return ""
+        parts: list[str] = []
+        for element in row:
+            if (
+                not isinstance(element, dict) or element.get("tag") != "text"
+                or not isinstance(element.get("text"), str)
+            ):
+                return ""
+            parts.append(str(element["text"]))
+        lines.append("".join(parts))
+    return "\n".join(lines).strip()

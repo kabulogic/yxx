@@ -1,0 +1,164 @@
+import html
+import re
+from io import BytesIO
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageFont
+
+from feishu_ops.delivery.cards import _card
+
+UPLOAD_MENU_KEY = "upload_materials"
+CONFIRM_TEAM_ACTION = "confirm_upload_team"
+
+TREND = {"up": "上升", "down": "下降", "stable": "平稳", "insufficient_data": "数据不足"}
+GUARANTEE = {
+    "achieved": "已达成", "on_track": "按当前进度预计可达成",
+    "at_risk": "按当前进度存在缺口", "target_missing": "音浪目标未配置",
+}
+ACTIONS = {
+    "review_schedule": "复盘高产时段和出场安排，优先保留表现稳定的场次。",
+    "review_guarantee": "核对本月剩余排班与团队目标，安排后续追赶计划。",
+    "confirm_target": "补充同口径的月度音浪保底目标。",
+    "review_opening": "对照流量较好的场次，复盘开场内容与进房承接。",
+    "test_slot": "选择同类场次做时段对照，记录后续流量变化。",
+    "complete_history": "补齐过去三天的同口径素材后，再复核趋势或复送情况。",
+    "follow_fans": "优先关注互动较强的粉丝，安排下场回访。",
+}
+
+
+def safe_label(value: object) -> str:
+    text = " ".join(str(value).split()).replace(chr(96), "")
+    return re.sub(r"([\\*_~|\[\]])", r"\\\1", html.escape(text))[:160]
+
+
+def team_upload_form(operator_id: str) -> dict[str, Any]:
+    card = _card("上传素材", ["**团名**"])
+    card["body"]["elements"].append({
+        "tag": "form",
+        "name": "upload_team",
+        "elements": [
+            {
+                "tag": "input",
+                "name": "team_name",
+                "required": True,
+                "placeholder": {"tag": "plain_text", "content": "输入团队名称"},
+                "width": "fill",
+                "max_length": 128,
+            },
+            {
+                "tag": "button",
+                "name": "confirm_team",
+                "text": {"tag": "plain_text", "content": "确认团队"},
+                "type": "primary",
+                "action_type": "form_submit",
+                "behaviors": [{
+                    "type": "callback",
+                    "value": {"action": CONFIRM_TEAM_ACTION, "owner_open_id": operator_id},
+                }],
+            },
+        ],
+    })
+    return card
+
+
+def team_upload_card(team: str, upload_groups: tuple[str, ...]) -> dict[str, Any]:
+    lines = [f"当前团队 **{safe_label(team)}**"]
+    if not upload_groups:
+        lines.append("当前账号还没有这个团队的素材上传权限，请联系管理员。")
+        return _card("团队已确认", lines)
+    lines.append("请在本会话的输入框用「＋」添加附件，或在桌面端直接把文件拖入会话发送。")
+    guides = {
+        "performance": "**业绩表 · CSV 或 XLSX**\n发送包含业务日期和音浪明细的原表。",
+        "sessions": "**当日场次列表 · CSV**\n发送包含开播时间和进房人数的导出表。",
+        "screenshots": (
+            "**单场截图 · PNG、JPG 或 WebP**\n"
+            "需要流量明细、首次送礼和点赞打赏三类截图。单张发送时先发流量明细，"
+            "等归档确认后再发粉丝截图。也可把同场截图打包成一个 ZIP，最大 32 MB。"
+        ),
+    }
+    lines.extend(guides[group] for group in upload_groups)
+    lines.append("可以分次提交。收到素材后，机器人会自动识别并回复接收结果。")
+    return _card("团队已确认 · 上传素材", lines)
+
+
+def actions_for(skill: str, result: dict[str, Any]) -> list[str]:
+    if skill == "performance-trend":
+        status = result["guarantee_status"]
+        extra = {"at_risk": "review_guarantee", "target_missing": "confirm_target"}.get(status)
+        return ["review_schedule", extra] if extra else ["review_schedule"]
+    if skill == "return-gift-potential-fans":
+        return ["follow_fans"] if result["return_gift_rate"] is not None else [
+            "complete_history", "follow_fans",
+        ]
+    return ["review_opening", "test_slot"] if result["history_days"] else ["complete_history"]
+
+
+def business_card(
+    skill: str, team: str, day: str, result: dict[str, Any], actions: list[str],
+) -> dict[str, Any]:
+    lines = [f"**{safe_label(team)}** · {day}"]
+    template = "blue"
+    if skill == "performance-trend":
+        title = "月度业绩研判"
+        lines += [
+            f"当日合计 **{result['daily_sound_waves']:,}** 音浪",
+            (
+                f"月度累计 **{result['monthly_cumulative_sound_waves']:,}** 音浪"
+                f"　｜　业绩走势 **{TREND[result['trend_status']]}**"
+            ),
+            f"保底进度 · {GUARANTEE[result['guarantee_status']]}",
+        ]
+        risks = {
+            "daily_trend_declining": "日业绩走低", "guarantee_gap": "月度保底进度存在缺口",
+            "insufficient_data": "月度明细不足",
+        }
+        if result["risk_points"]:
+            lines.append("风险 · " + "、".join(risks[key] for key in result["risk_points"]))
+            template = "orange"
+    elif skill == "session-traffic-trend":
+        title = "场次流量趋势"
+        metric = "曝光" if result.get("traffic_metric") == "exposure" else "进房"
+        lines += [
+            f"当日场次{metric}人数 **{result['current_total_traffic']:,}**",
+            f"走势 **{TREND[result['trend_status']]}**　｜　近三天覆盖 **{result['history_days']} 天**",
+        ]
+        if result["history_days"]:
+            lines.append(f"历史日均流量 **{result['historical_average_traffic']:,}**")
+        for item in result["focus_sessions"][:3]:
+            lines.append(f"- 优先复盘 {safe_label(item['session_id'])} · 流量 {item['current_traffic']:,}")
+    else:
+        title = "返场复送与潜力粉丝"
+        rate = result["return_gift_rate"]
+        rate_text = f"**{rate:.1%}**" if rate is not None else "待补足同场粉丝身份、打赏或历史证据"
+        lines += [
+            f"返场复送率 · {rate_text}",
+            f"单场流量 **{result['session_traffic']:,}**　｜　近三天覆盖 **{result['history_days']} 天**",
+        ]
+        fans = result["potential_fans"][:8]
+        levels = {"high": "高", "medium": "中", "low": "低"}
+        if fans:
+            lines.append("**可优先跟进**\n" + "\n".join(
+                f"- {safe_label(item['name'])} · 潜力{levels[item['potential_level']]}"
+                for item in fans
+            ))
+    lines.extend(f"- {ACTIONS[key]}" for key in actions)
+    card = _card(title, lines)
+    card["header"]["template"] = template
+    return card
+
+
+def celebration_png(day: str, waves: float) -> bytes:
+    image = Image.new("RGB", (960, 540), "#3d0a16")
+    draw = ImageDraw.Draw(image)
+    for index in range(160):
+        x = index * 137 % 960
+        y = index * 83 % 540
+        draw.ellipse((x, y, x + 2 + index % 5, y + 2 + index % 5), fill="#b9793e")
+    draw.rounded_rectangle((68, 66, 892, 474), radius=36, fill="#67162a", outline="#e9b569", width=3)
+    for text, y, size in (
+        ("MILESTONE", 146, 36), (f"{waves:,.0f}", 268, 114), (f"SOUND WAVES   /   {day}", 399, 28),
+    ):
+        draw.text((480, y), text, font=ImageFont.load_default(size=size), fill="#ffe3a4", anchor="mm")
+    output = BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()

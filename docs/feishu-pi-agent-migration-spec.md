@@ -634,7 +634,7 @@ Celery Beat 使用 `Asia/Shanghai`，每天 20:00 调用 `check_daily_submission
 
 ### 阶段一，输入和数据组契约
 
-新增 Artifact 类型、daily_submissions、AgentRequest、operator_permissions 和数据组识别。保留现有批次和资产兼容路径。
+新增 Artifact 类型、daily_submissions、AgentRequest、operator_permissions 和数据组识别。保留历史批次和资产记录。
 
 ### 阶段二，Pi 文本和卡片基础能力
 
@@ -650,14 +650,14 @@ Celery Beat 使用 `Asia/Shanghai`，每天 20:00 调用 `check_daily_submission
 
 ### 阶段五，结果审计和灰度
 
-补充 SkillRun、ToolCall、审计和运行恢复。按团队开启 Pi 路径，保留旧批次流水线作为回退路径。
+补充 SkillRun、ToolCall、审计和运行恢复。飞书文本、文件和图片统一进入 Pi。Pi 失败时反馈当前状态。
 
 ## 14. 现有代码映射
 
 | 目标能力 | 当前代码 | 改造方向 |
 | --- | --- | --- |
 | 事件接收 | `src/feishu_ops/api/feishu_events.py` | 增加 AgentRequest 和数据组上下文 |
-| 文件接收 | `src/feishu_ops/application/message_processor.py` | 识别 Artifact 并形成 daily submission |
+| 文件接收 | `src/feishu_ops/application/agent_attachments.py` | 识别并保存 Artifact，后续接入 daily submission |
 | Excel 解析 | `src/feishu_ops/extractors/excel.py` | 作为通用表格理解 Adapter，由 data-ingestion Skill 调用 |
 | 图片识别 | `src/feishu_ops/extractors/image.py` | 作为通用视觉理解 Adapter，由 data-ingestion Skill 调用 |
 | 标准化校验 | `src/feishu_ops/validation` | 增加数据组完整性和历史数据校验 |

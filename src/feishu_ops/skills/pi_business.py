@@ -13,10 +13,8 @@ def analyze_performance_trend(
     month_records = [
         record
         for record in records
-        if _record_date(record) is not None
-        and _record_date(record).year == business_date.year
-        and _record_date(record).month == business_date.month
-        and _record_date(record) <= business_date
+        if (report_date := _record_date(record)) is not None
+        and business_date.replace(day=1) <= report_date <= business_date
     ]
     daily_totals: dict[date, float] = defaultdict(float)
     for record in month_records:
@@ -76,6 +74,9 @@ def analyze_return_gift_potential(
             _number(current, "watch_minutes", "watch_time"),
             _number(fan, "watch_minutes", "watch_time"),
         )
+        current["contribution_score"] = max(
+            _number(current, "contribution_score"), _number(fan, "contribution_score"),
+        )
 
     current_keys = set(current_by_key)
     current_gift_keys = {
@@ -91,6 +92,7 @@ def analyze_return_gift_potential(
             _number(fan, "gift_amount", "contribution") * 10
             + _number(fan, "likes", "like_count")
             + _number(fan, "watch_minutes", "watch_time")
+            + _number(fan, "contribution_score")
         )
         potential.append(
             {
