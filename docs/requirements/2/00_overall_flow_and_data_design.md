@@ -136,7 +136,7 @@ can(actor, dataset, action, team_id):
 | `user_role` | `director` / `operator` |
 | `user_status` | `active` / `disabled` |
 | `team_status` | `active` / `inactive` / `archived` |
-| `anchor_status` | `active` / `inactive` / `left` |
+| `anchor_status` | `trial` / `active` / `suspended` / `terminated`（试播 / 在播 / 停播 / 解约） |
 | `subject_type` | `user` / `role` |
 | `dataset` | `team_profile` / `performance` / `sessions` / `traffic` / `fans` / `anchors` / `anchor_support` / `audit` / `config` |
 | `action` | `read` / `upload` / `analyze` / `confirm` / `approve` / `manage` |

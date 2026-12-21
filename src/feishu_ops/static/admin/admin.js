@@ -725,7 +725,7 @@ function anchorFormHtml(anchor) {
     ${formField('艺名', `<input id="anchor-stage" type="text" value="${esc(anchor ? anchor.stage_name : '')}" />`, true)}
     ${formField('真实姓名', `<input id="anchor-real" type="text" value="${esc(anchor ? anchor.real_name || '' : '')}" />`)}
     ${formField('别名 / XLSX 列名（逗号分隔）', `<input id="anchor-aliases" type="text" value="${esc(anchor ? (anchor.aliases || []).join('，') : '')}" placeholder="苏星（沉星）" />`, false, '上传 XLSX 时用它自动匹配主播')}
-    ${formField('状态', `<select id="anchor-status"><option value="active"${!anchor || anchor.status === 'active' ? ' selected' : ''}>在播</option><option value="inactive"${anchor && anchor.status === 'inactive' ? ' selected' : ''}>暂停</option><option value="left"${anchor && anchor.status === 'left' ? ' selected' : ''}>已离开</option></select>`)}
+    ${formField('状态', `<select id="anchor-status"><option value="trial"${!anchor || anchor.status === 'trial' ? ' selected' : ''}>试播</option><option value="active"${anchor && anchor.status === 'active' ? ' selected' : ''}>在播</option><option value="suspended"${anchor && anchor.status === 'suspended' ? ' selected' : ''}>停播</option><option value="terminated"${anchor && anchor.status === 'terminated' ? ' selected' : ''}>解约</option></select>`)}
   `;
 }
 
@@ -756,7 +756,7 @@ async function renderAnchors(main, tab = 'anchors') {
         <td>${esc(a.stage_name)}</td><td>${esc(a.real_name || '—')}</td>
         <td>${(a.aliases || []).map((x) => `<span class="chip">${esc(x)}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
         <td>${(a.teams || []).map((t) => `<span class="chip">${esc(t.name)}${t.first_live_date ? `（${esc(t.first_live_date)}）` : '（首播待补）'}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
-        <td><span class="tag ${a.status === 'active' ? 'tag-green' : 'tag-orange'}">${a.status === 'active' ? '在播' : a.status === 'inactive' ? '暂停' : '已离开'}</span></td>
+        <td><span class="tag ${a.status === 'active' ? 'tag-green' : a.status === 'trial' ? 'tag-blue' : a.status === 'suspended' ? 'tag-orange' : 'tag-red'}">${a.status === 'active' ? '在播' : a.status === 'trial' ? '试播' : a.status === 'suspended' ? '停播' : '解约'}</span></td>
         ${canEdit ? `<td><button class="btn-link" data-edit-anchor="${esc(a.anchor_id)}">编辑</button></td>` : ''}
       </tr>`).join('') : `<tr><td colspan="${canEdit ? 6 : 5}"><div class="empty">还没有主播</div></td></tr>`}</tbody></table></div></div>`;
     if (canEdit) {

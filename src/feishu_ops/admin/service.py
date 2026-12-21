@@ -40,7 +40,7 @@ from feishu_ops.persistence.models import (
 
 ROLES = frozenset({"director", "operator"})
 USER_STATUSES = frozenset({"active", "disabled"})
-ANCHOR_STATUSES = frozenset({"active", "inactive", "left"})
+ANCHOR_STATUSES = frozenset({"trial", "active", "suspended", "terminated"})
 TEAM_SCOPE_MODES = frozenset({"all", "owned", "teams"})
 GRANT_SUBJECT_TYPES = frozenset({"user", "role"})
 DATASETS = (
