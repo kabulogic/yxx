@@ -11,13 +11,16 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (  # type: ign
     P2CardActionTrigger,
     P2CardActionTriggerResponse,
 )
+from sqlalchemy import select
 
+from feishu_ops.admin.service import decide_support_cycle
 from feishu_ops.api.feishu_events import EventEnvelope, parse_event, process_event
 from feishu_ops.application.agent_requests import build_agent_request
 from feishu_ops.application.pi_context import event_order, select_team
 from feishu_ops.config import Settings, get_settings
 from feishu_ops.delivery.pi_cards import CONFIRM_TEAM_ACTION, UPLOAD_MENU_KEY, team_upload_card
 from feishu_ops.persistence.database import create_database_engine, create_session_factory
+from feishu_ops.persistence.models import UserModel
 from feishu_ops.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -88,8 +91,13 @@ class LongConnectionListener:
         if (
             not header or header.app_id != self.settings.feishu_app_id
             or not header.tenant_key or not header.event_id or not event or not event.action
-            or (event.action.value or {}).get("action") != CONFIRM_TEAM_ACTION
         ):
+            return P2CardActionTriggerResponse()
+        action_value = event.action.value if isinstance(event.action.value, dict) else {}
+        action = action_value.get("action")
+        if action in {"approve_support", "reject_support"}:
+            return self._handle_support_action(header.tenant_key, event, action, action_value)
+        if action != CONFIRM_TEAM_ACTION:
             return P2CardActionTriggerResponse()
         operator_id = event.operator.open_id if event.operator else None
         if not operator_id or event.action.value.get("owner_open_id") != operator_id:
@@ -123,6 +131,55 @@ class LongConnectionListener:
             session.commit()
         return P2CardActionTriggerResponse({
             "card": {"type": "raw", "data": team_upload_card(selection.team_name, selection.upload_groups)},
+        })
+
+    def _handle_support_action(
+        self, tenant_key: str, event: Any, action: str, value: dict[str, Any],
+    ) -> P2CardActionTriggerResponse:
+        operator_id = event.operator.open_id if event.operator else None
+        if not operator_id:
+            return P2CardActionTriggerResponse({
+                "toast": {"type": "error", "content": "无法确认审批人身份。"},
+            })
+        team_id = value.get("team_id")
+        anchor_id = value.get("anchor_id")
+        cycle_no = value.get("cycle_no")
+        if (
+            not isinstance(team_id, str) or not isinstance(anchor_id, str)
+            or not isinstance(cycle_no, int)
+        ):
+            return P2CardActionTriggerResponse({
+                "toast": {"type": "error", "content": "审批卡片信息不完整。"},
+            })
+        with self.session_factory() as session:
+            user = session.scalars(
+                select(UserModel).where(
+                    UserModel.tenant_key == tenant_key,
+                    UserModel.feishu_open_id == operator_id,
+                    UserModel.status == "active",
+                )
+            ).first()
+            if user is None or user.role != "director":
+                return P2CardActionTriggerResponse({
+                    "toast": {"type": "error", "content": "仅总监可以审批扶持档位。"},
+                })
+            try:
+                result = decide_support_cycle(
+                    session,
+                    tenant_key,
+                    team_id=team_id,
+                    anchor_id=anchor_id,
+                    cycle_no=cycle_no,
+                    approve=action == "approve_support",
+                    actor=user,
+                )
+            except Exception as exc:  # noqa: BLE001 - surface callback errors to Feishu
+                detail = getattr(exc, "detail", None) or "审批失败，请稍后重试。"
+                return P2CardActionTriggerResponse({
+                    "toast": {"type": "error", "content": str(detail)},
+                })
+        return P2CardActionTriggerResponse({
+            "toast": {"type": "success", "content": result["message"]},
         })
 
     @staticmethod

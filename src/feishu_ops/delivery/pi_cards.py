@@ -248,3 +248,49 @@ def celebration_png(day: str, waves: float) -> bytes:
     output = BytesIO()
     image.save(output, format="PNG")
     return output.getvalue()
+
+
+def _button(label: str, action: str, value: dict[str, Any], kind: str) -> dict[str, Any]:
+    return {
+        "tag": "button",
+        "text": {"tag": "plain_text", "content": label},
+        "type": kind,
+        "behaviors": [{"type": "callback", "value": {**value, "action": action}}],
+    }
+
+
+def anchor_approval_card(
+    result: dict[str, Any], team_name: str, day: str,
+) -> dict[str, Any]:
+    pending = result.get("pending_approvals", [])
+    lines = [
+        f"**{safe_label(team_name)}** · {day}",
+        "以下扶持周期需要总监审批（超额审批档 / 特批档）：",
+    ]
+    for item in pending[:10]:
+        lines.append(
+            f"- {safe_label(item.get('anchor_name'))} · 第 {item.get('cycle_no')} 周期 · "
+            f"{safe_label(item.get('tier_label'))} · {item.get('support_amount', 0):,.0f} 元 · "
+            f"音浪 {item.get('wave_total', 0):,}"
+        )
+    card = _card("扶持档位审批", lines)
+    card["header"]["template"] = "orange"
+    value_base = {
+        "tenant_key": result.get("tenant_key"),
+        "team_id": result.get("team_id"),
+        "required_role": "director",
+    }
+    for item in pending[:5]:
+        value = {
+            **value_base,
+            "anchor_id": item.get("anchor_id"),
+            "cycle_no": item.get("cycle_no"),
+        }
+        card["body"]["elements"].append({
+            "tag": "action",
+            "actions": [
+                _button("通过", "approve_support", value, "primary"),
+                _button("驳回", "reject_support", value, "danger"),
+            ],
+        })
+    return card

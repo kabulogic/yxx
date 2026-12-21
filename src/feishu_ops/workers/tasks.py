@@ -5,6 +5,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
+from sqlalchemy import select
 
 from feishu_ops.api.feishu_events import parse_event
 from feishu_ops.application.agent_attachments import AgentAttachmentService
@@ -15,6 +16,7 @@ from feishu_ops.application.pi_context import event_order, select_team
 from feishu_ops.config import get_settings
 from feishu_ops.delivery.pi_cards import (
     actions_for,
+    anchor_approval_card,
     business_card,
     team_upload_card,
     team_upload_form,
@@ -140,39 +142,61 @@ def run_anchor_support_guard_task(business_date: str | None = None) -> int:
     try:
         with sessions() as session:
             results = compute_anchor_support_guard_for_all_teams(session, day)
-            queued: list[tuple[str, str, str, dict[str, Any]]] = []
+            queued: list[tuple[str, str, str, dict[str, Any], str]] = []
             for result in results:
-                if not result.get("reviews") and not result.get("pending_approvals"):
-                    continue
                 tenant_key = result["tenant_key"]
                 team = session.get(PiTeamModel, (tenant_key, result["team_id"]))
                 if team is None:
                     continue
-                recipient = team.reminder_operator_id
-                if not recipient and team.owner_operator_id:
+                owner_recipient = team.reminder_operator_id
+                if not owner_recipient and team.owner_operator_id:
                     owner = session.get(UserModel, (tenant_key, team.owner_operator_id))
-                    recipient = owner.feishu_open_id if owner is not None else None
-                if not recipient:
-                    continue
-                signature = json.dumps(
-                    {
-                        "reviews": result.get("reviews", []),
-                        "pending_approvals": result.get("pending_approvals", []),
-                    },
-                    sort_keys=True, ensure_ascii=False, default=str,
-                )
-                key = delivery_id("anchor-support", tenant_key, result["team_id"], signature)
-                row = session.get(PiDeliveryModel, key)
-                if row is not None and row.message_id:
-                    continue
-                if row is None:
-                    session.add(PiDeliveryModel(
-                        delivery_id=key, tenant_key=tenant_key, team_id=result["team_id"],
-                        business_date=day, kind="anchor_support_guard",
-                        payload={"result": result, "team": team.name, "recipient": recipient,
-                                 "dataset": "performance"},
-                    ))
-                queued.append((key, recipient, team.name, result))
+                    owner_recipient = owner.feishu_open_id if owner is not None else None
+                reviews = result.get("reviews", [])
+                pending = result.get("pending_approvals", [])
+                if reviews and owner_recipient:
+                    signature = json.dumps(reviews, sort_keys=True, ensure_ascii=False, default=str)
+                    key = delivery_id("anchor-support-owner", tenant_key, result["team_id"], signature)
+                    row = session.get(PiDeliveryModel, key)
+                    if row is None:
+                        session.add(PiDeliveryModel(
+                            delivery_id=key, tenant_key=tenant_key, team_id=result["team_id"],
+                            business_date=day, kind="anchor_support_guard",
+                            payload={"result": {**result, "pending_approvals": []},
+                                     "team": team.name, "recipient": owner_recipient,
+                                     "dataset": "performance"},
+                        ))
+                        queued.append((key, owner_recipient, team.name, result, "owner"))
+                if pending:
+                    directors = session.scalars(
+                        select(UserModel).where(
+                            UserModel.tenant_key == tenant_key,
+                            UserModel.role == "director",
+                            UserModel.status == "active",
+                            UserModel.feishu_open_id.is_not(None),
+                        )
+                    ).all()
+                    signature = json.dumps(pending, sort_keys=True, ensure_ascii=False, default=str)
+                    for director in directors:
+                        if not director.feishu_open_id:
+                            continue
+                        key = delivery_id(
+                            "anchor-support-approval", tenant_key, result["team_id"],
+                            director.user_id, signature,
+                        )
+                        row = session.get(PiDeliveryModel, key)
+                        if row is not None:
+                            continue
+                        session.add(PiDeliveryModel(
+                            delivery_id=key, tenant_key=tenant_key, team_id=result["team_id"],
+                            business_date=day, kind="anchor_support_approval",
+                            payload={"result": result, "team": team.name,
+                                     "recipient": director.feishu_open_id,
+                                     "dataset": "performance"},
+                        ))
+                        queued.append((
+                            key, director.feishu_open_id, team.name, result, "approval",
+                        ))
             session.commit()
 
         async def send() -> int:
@@ -181,11 +205,14 @@ def run_anchor_support_guard_task(business_date: str | None = None) -> int:
             async with httpx.AsyncClient(base_url="https://open.feishu.cn") as client:
                 feishu = FeishuClient(TenantTokenProvider(settings, client), client)
                 sent = 0
-                for key, recipient, team_name, result in queued:
-                    actions = actions_for("anchor_support_guard", result)
-                    content = business_card(
-                        "anchor_support_guard", team_name, day.isoformat(), result, actions,
-                    )
+                for key, recipient, team_name, result, card_kind in queued:
+                    if card_kind == "approval":
+                        content = anchor_approval_card(result, team_name, day.isoformat())
+                    else:
+                        actions = actions_for("anchor_support_guard", result)
+                        content = business_card(
+                            "anchor_support_guard", team_name, day.isoformat(), result, actions,
+                        )
                     message_id = await feishu.send_message(
                         "open_id", recipient, content, idempotency_key=key,
                     )

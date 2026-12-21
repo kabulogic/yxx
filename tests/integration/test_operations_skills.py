@@ -5,6 +5,7 @@ from openpyxl import Workbook
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
+from feishu_ops.admin.service import decide_support_cycle
 from feishu_ops.application.agent_requests import AgentRequest
 from feishu_ops.application.chat_data import answer_chat
 from feishu_ops.application.operations_ingest import (
@@ -14,6 +15,7 @@ from feishu_ops.application.operations_ingest import (
 from feishu_ops.persistence.models import (
     AnchorModel,
     AnchorPerformanceDailyModel,
+    AuditLogModel,
     Base,
     DailySessionListModel,
     FanFirstGiftLogModel,
@@ -155,6 +157,27 @@ def test_anchor_xlsx_ingest_and_support_guard() -> None:
         # Re-running is idempotent.
         again = compute_anchor_support_guard(session, team, biz)
         assert len(again["reviews"]) == 1
+
+        director = UserModel(
+            tenant_key="tenant-1", user_id="usr-dir", name="总监",
+            role="director", status="active", feishu_open_id="ou-dir",
+        )
+        session.add(director)
+        session.flush()
+        decision = decide_support_cycle(
+            session, "tenant-1", team_id="team-1", anchor_id="anc-a",
+            cycle_no=1, approve=True, actor=director,
+        )
+        assert decision["status"] == "approved"
+        assert decision["already_decided"] is False
+        repeated = decide_support_cycle(
+            session, "tenant-1", team_id="team-1", anchor_id="anc-a",
+            cycle_no=1, approve=False, actor=director,
+        )
+        assert repeated["already_decided"] is True
+        assert repeated["status"] == "approved"
+        audit = session.scalars(select(AuditLogModel)).all()
+        assert any(row.action == "approve" for row in audit)
 
 
 def test_session_fan_retention_skill() -> None:

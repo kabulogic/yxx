@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import time
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any, NoReturn
 
 from fastapi import HTTPException
@@ -33,6 +33,7 @@ from feishu_ops.persistence.models import (
     AuditLogModel,
     PermissionGrantModel,
     PiTeamModel,
+    SupportCycleModel,
     TeamAnchorModel,
     TenantModel,
     UserModel,
@@ -1690,3 +1691,59 @@ def send_test_message(client: FeishuAdminClient, chat_id: str) -> dict[str, Any]
         return client.send_text(chat_id, "运营后台测试消息：机器人与群绑定正常。")
     except Exception as exc:  # noqa: BLE001 - external API boundary
         _fail(502, f"发送测试消息失败：{exc}")
+
+
+def decide_support_cycle(
+    session: Session,
+    tenant_key: str,
+    *,
+    team_id: str,
+    anchor_id: str,
+    cycle_no: int,
+    approve: bool,
+    actor: UserModel,
+) -> dict[str, Any]:
+    if actor.role != "director" or actor.status != "active":
+        _fail(403, "仅在职总监可以审批扶持档位")
+    cycle = session.scalars(
+        select(SupportCycleModel).where(
+            SupportCycleModel.tenant_key == tenant_key,
+            SupportCycleModel.team_id == team_id,
+            SupportCycleModel.anchor_id == anchor_id,
+            SupportCycleModel.cycle_no == cycle_no,
+        )
+    ).first()
+    if cycle is None:
+        _fail(404, "扶持周期不存在")
+    if cycle.status != "pending_approval":
+        return {
+            "status": cycle.status,
+            "already_decided": True,
+            "message": "该扶持周期已经处理过了",
+        }
+    cycle.status = "approved" if approve else "rejected"
+    cycle.approver_id = actor.user_id
+    cycle.approved_at = datetime.now(UTC).replace(tzinfo=None)
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="approve" if approve else "reject",
+        actor=actor,
+        dataset="anchor_support",
+        team_id=team_id,
+        resource_type="support_cycle",
+        resource_id=f"{team_id}:{anchor_id}:{cycle_no}",
+        detail={
+            "approve": approve,
+            "support_amount": float(cycle.support_amount),
+            "tier": cycle.tier,
+            "cycle_no": cycle_no,
+            "anchor_id": anchor_id,
+        },
+    )
+    session.commit()
+    return {
+        "status": cycle.status,
+        "already_decided": False,
+        "message": "已通过扶持档位审批" if approve else "已驳回扶持档位审批",
+    }

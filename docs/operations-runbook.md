@@ -170,8 +170,8 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 
 - `session_traffic_funnel`：单日场次 CSV 上传后生成 4 天趋势、5% 评论/送礼及格线、45–75 分钟有效场次、4 档流量池和主持钩子话术。
 - `session_fan_retention_ops`：流量/粉丝截图后生成返场复送率、潜力粉丝、时长诊断和 ≥10000 音浪用户的近 7 天趋势。
-- `anchor_support_guard`：XLSX 上传或每日 09:00 定时任务执行 30 天扶持周期、45/60 天研判；结果写入 `support_cycles` / `review_decisions`，命中窗口时给团队负责人发送卡片。
-- `screenshot_ingest`：截图识别字段扩展到流量明细和粉丝明细的正式表字段；多页滚动截图按唯一键去重后写入 staging 与正式表（预览确认卡片流程后续完善）。
+- `anchor_support_guard`：XLSX 上传或每日 09:00 定时任务执行 30 天扶持周期、45/60 天研判；结果写入 `support_cycles` / `review_decisions`；命中窗口时给团队负责人发送淘汰提示，待审批的扶持周期给总监发送带【通过/驳回】按钮的审批卡，点击后更新周期状态并写审计。
+- `screenshot_ingest`：截图识别字段扩展到流量明细和粉丝明细的正式表字段；多页滚动截图按唯一键去重后写入 staging 与正式表（人工预览确认卡片流程可作为后续增强）。
 
 ### 机器人自由查询
 
