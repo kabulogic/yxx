@@ -87,3 +87,72 @@ Celery Beat 按 `TIMEZONE=Asia/Shanghai` 每天 20:00 检查各启用团队当�
 ## 数据和密钥
 
 原始文件保存于对象存储，结构化结果保存于 PostgreSQL。备份策略和数据保留周期由管理员配置。生产环境应使用独立的飞书密钥、模型 API Key、数据库密码和对象存储凭证。
+
+## Web 管理后台
+
+管理后台与现有 API 同进程提供，路径为 `http://<api-host>:8000/admin/`。
+
+### 首次配置
+
+在 `.env` 中配置（密钥不要提交到代码库）：
+
+```text
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=          # 开发环境可用明文；正式环境请使用 ADMIN_PASSWORD_HASH
+ADMIN_PASSWORD_HASH=     # ADMIN_PASSWORD 的 SHA-256 十六进制值（二选一）
+ADMIN_SESSION_SECRET=    # 登录 Cookie 签名密钥，生产环境必须设置为随机长字符串
+ADMIN_OAUTH_REDIRECT_URI=  # 可选，默认使用请求地址 + /api/auth/feishu/callback
+ADMIN_COOKIE_SECURE=false  # 生产 HTTPS 环境设为 true
+ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用户切换登录
+```
+
+1. 执行数据库迁移：`docker compose run --rm api alembic upgrade head`。
+2. 打开后台，使用平台管理员账号登录。
+3. 在【公司管理】创建公司并录入初始总监（可先不填飞书 open_id）。
+4. 总监用飞书 OAuth 登录：需要在飞书开放平台配置网页应用回调地址
+   `https://<api-host>/api/auth/feishu/callback`；未绑定时可由后台生成 15 分钟有效的绑定链接。
+5. 总监在后台维护运营、团队、主播、飞书群和权限。
+
+### 飞书授权登录与自动开通
+
+- `ADMIN_AUTO_PROVISION=true`（默认）时，首次用飞书授权登录会自动识别 `tenant_key`：
+  - 公司尚未创建：自动创建公司（公司名取飞书企业名称），把当前飞书用户设为总监；
+  - 公司已存在且只有唯一一个未绑定且姓名与飞书显示名一致的启用用户：自动绑定该用户（总监录入运营姓名后，运营可直接用飞书登录，无需再发绑定链接）。
+- 如果姓名不一致或存在重名，仍返回“未绑定”，由总监生成绑定链接或修改用户姓名后重试。
+- 平台管理员手动创建公司时仍需填写 `tenant_key`；可以直接让总监先飞书登录自动创建。
+
+### 开发登录
+
+仅当 `ADMIN_DEV_LOGIN=true` 时，登录页会出现“开发登录”，可选择已有用户直接进入后台。该开关禁止在生产环境开启。
+
+### 后台数据表
+
+迁移 `0006_admin_web` 新增：`tenants`、`users`、`anchors`、`team_anchors`、`permission_grants`、`audit_logs`、`anchor_performance_daily`、`support_cycles`、`review_decisions`，并为 `pi_teams` 增加 `owner_operator_id`、`aliases`、`created_at`、`updated_at`（团队管理复用 `pi_teams`，保证飞书机器人选团立即可见）。
+
+### HTTPS 对外开放（无域名）
+
+当前 `118.145.206.50` 环境使用自签名证书在 `443` 暴露管理后台，API 的 `8000` 只绑定 `127.0.0.1`：
+
+- `admin-proxy`（nginx）监听 `443`，配置见 `deploy/nginx/admin.conf`。
+- 证书位于部署主机 `deploy/certs/admin.{crt,key}`（自签名，CN/SAN 为 `118.145.206.50`，不进代码库）。
+- `.env` 需设置：
+  ```text
+  ADMIN_PUBLIC_BASE_URL=https://118.145.206.50
+  ADMIN_OAUTH_REDIRECT_URI=https://118.145.206.50/api/auth/feishu/callback
+  ADMIN_COOKIE_SECURE=true
+  ```
+- 飞书开放平台应用需要把重定向地址加入白名单：`https://118.145.206.50/api/auth/feishu/callback`。
+- 浏览器首次访问会提示自签名证书不受信任，手动信任后即可使用；后续绑定域名可换为 Let's Encrypt 证书。
+- 重新生成证书命令：
+  ```bash
+  cd /root/project/yxx
+  mkdir -p deploy/certs && chmod 700 deploy/certs
+  openssl req -x509 -newkey rsa:2048 -sha256 -days 825 -nodes \
+    -keyout deploy/certs/admin.key -out deploy/certs/admin.crt \
+    -subj "/CN=118.145.206.50" \
+    -addext "subjectAltName=IP:118.145.206.50" \
+    -addext "keyUsage=digitalSignature,keyEncipherment" \
+    -addext "extendedKeyUsage=serverAuth"
+  chmod 600 deploy/certs/admin.key
+  ```
+- 更新后启动：`docker compose up -d api admin-proxy`。

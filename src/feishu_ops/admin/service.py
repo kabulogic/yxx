@@ -1,0 +1,1667 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import time
+import uuid
+from datetime import date
+from typing import Any, NoReturn
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from feishu_ops.admin.feishu import FeishuAdminClient
+from feishu_ops.admin.schemas import (
+    AnchorCreateRequest,
+    AnchorMappingConfirmRequest,
+    AnchorMappingNewRequest,
+    AnchorUpdateRequest,
+    GrantCreateRequest,
+    GrantUpdateRequest,
+    TeamAnchorCreateRequest,
+    TeamAnchorUpdateRequest,
+    TeamCreateRequest,
+    TeamUpdateRequest,
+    UserCreateRequest,
+    UserUpdateRequest,
+)
+from feishu_ops.admin.security import sign_payload
+from feishu_ops.persistence.models import (
+    AnchorModel,
+    AnchorPerformanceDailyModel,
+    AuditLogModel,
+    PermissionGrantModel,
+    PiTeamModel,
+    TeamAnchorModel,
+    TenantModel,
+    UserModel,
+)
+
+ROLES = frozenset({"director", "operator", "anchor"})
+USER_STATUSES = frozenset({"active", "disabled"})
+ANCHOR_STATUSES = frozenset({"active", "inactive", "left"})
+TEAM_SCOPE_MODES = frozenset({"all", "owned", "teams"})
+GRANT_SUBJECT_TYPES = frozenset({"user", "role"})
+DATASETS = (
+    "team_profile",
+    "performance",
+    "sessions",
+    "traffic",
+    "fans",
+    "anchors",
+    "anchor_support",
+    "audit",
+    "config",
+)
+ACTIONS = ("read", "upload", "analyze", "confirm", "approve", "manage")
+DEFAULT_OPERATOR_PERMISSIONS: dict[str, tuple[str, ...]] = {
+    "team_profile": ("read",),
+    "performance": ("read", "upload", "analyze"),
+    "sessions": ("read", "upload", "analyze"),
+    "traffic": ("read", "upload", "analyze", "confirm"),
+    "fans": ("read", "upload", "analyze", "confirm"),
+    "anchors": ("read", "confirm"),
+    "anchor_support": ("read",),
+}
+
+
+def _fail(status_code: int, detail: str) -> NoReturn:
+    raise HTTPException(status_code=status_code, detail=detail)
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:16]}"
+
+
+def record_audit(
+    session: Session,
+    *,
+    tenant_key: str,
+    action: str,
+    actor: UserModel | None = None,
+    actor_role: str | None = None,
+    team_id: str | None = None,
+    dataset: str | None = None,
+    resource_type: str | None = None,
+    resource_id: str | None = None,
+    decision: str = "allow",
+    detail: dict[str, Any] | None = None,
+) -> None:
+    session.add(
+        AuditLogModel(
+            tenant_key=tenant_key,
+            actor_id=actor.user_id if actor is not None else None,
+            actor_role=actor.role if actor is not None else actor_role,
+            team_id=team_id,
+            dataset=dataset,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            decision=decision,
+            detail=detail or {},
+        )
+    )
+
+
+def _clean_aliases(values: list[str]) -> list[str]:
+    return [value.strip() for value in values if value and value.strip()]
+
+
+def _sha256(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def verify_platform_password(
+    *,
+    username: str,
+    password: str,
+    admin_username: str,
+    admin_password: str,
+    admin_password_hash: str,
+) -> bool:
+    if not admin_username or not (admin_password or admin_password_hash):
+        return False
+    if not hmac.compare_digest(username, admin_username):
+        return False
+    if admin_password_hash:
+        return hmac.compare_digest(_sha256(password), admin_password_hash.lower())
+    return hmac.compare_digest(password, admin_password)
+
+
+def _tenant_or_404(session: Session, tenant_key: str) -> TenantModel:
+    tenant = session.get(TenantModel, tenant_key)
+    if tenant is None:
+        _fail(404, "公司不存在")
+    return tenant
+
+
+def _user_or_404(session: Session, tenant_key: str, user_id: str) -> UserModel:
+    user = session.get(UserModel, (tenant_key, user_id))
+    if user is None:
+        _fail(404, "用户不存在")
+    return user
+
+
+def _team_or_404(session: Session, tenant_key: str, team_id: str) -> PiTeamModel:
+    team = session.get(PiTeamModel, (tenant_key, team_id))
+    if team is None:
+        _fail(404, "团队不存在")
+    return team
+
+
+def _anchor_or_404(session: Session, tenant_key: str, anchor_id: str) -> AnchorModel:
+    anchor = session.get(AnchorModel, (tenant_key, anchor_id))
+    if anchor is None:
+        _fail(404, "主播不存在")
+    return anchor
+
+
+def _is_team_owner(session: Session, user: UserModel, team_id: str | None) -> bool:
+    if not team_id:
+        return False
+    team = session.get(PiTeamModel, (user.tenant_key, team_id))
+    return team is not None and team.owner_operator_id == user.user_id
+
+
+def _grant_matches(
+    session: Session,
+    user: UserModel,
+    grant: PermissionGrantModel,
+    action: str,
+    team_id: str | None,
+) -> bool:
+    if action not in grant.actions:
+        return False
+    if grant.team_scope_mode == "all":
+        return True
+    if grant.team_scope_mode == "owned":
+        return _is_team_owner(session, user, team_id)
+    if grant.team_scope_mode == "teams":
+        return bool(team_id and team_id in (grant.team_ids or []))
+    return False
+
+
+def can(
+    session: Session,
+    user: UserModel,
+    dataset: str,
+    action: str,
+    team_id: str | None = None,
+) -> bool:
+    if user.status != "active":
+        return False
+    if user.role == "director":
+        return True
+    if user.role != "operator":
+        return False
+    default_actions = DEFAULT_OPERATOR_PERMISSIONS.get(dataset, ())
+    if action in default_actions and _is_team_owner(session, user, team_id):
+        return True
+    grants = session.scalars(
+        select(PermissionGrantModel).where(
+            PermissionGrantModel.tenant_key == user.tenant_key,
+            PermissionGrantModel.active.is_(True),
+            PermissionGrantModel.dataset == dataset,
+        )
+    ).all()
+    for grant in grants:
+        subject_matches = (
+            grant.subject_type == "user" and grant.subject_id == user.user_id
+        ) or (
+            grant.subject_type == "role" and grant.subject_id == user.role
+        )
+        if subject_matches and _grant_matches(session, user, grant, action, team_id):
+            return True
+    return False
+
+
+def accessible_team_ids(session: Session, user: UserModel) -> list[str]:
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == user.tenant_key)
+    ).all()
+    all_ids = [team.team_id for team in teams]
+    if user.status != "active":
+        return []
+    if user.role == "director":
+        return all_ids
+    if user.role != "operator":
+        return []
+    accessible = {team.team_id for team in teams if team.owner_operator_id == user.user_id}
+    grants = session.scalars(
+        select(PermissionGrantModel).where(
+            PermissionGrantModel.tenant_key == user.tenant_key,
+            PermissionGrantModel.active.is_(True),
+        )
+    ).all()
+    for grant in grants:
+        subject_matches = (
+            grant.subject_type == "user" and grant.subject_id == user.user_id
+        ) or (
+            grant.subject_type == "role" and grant.subject_id == user.role
+        )
+        if not subject_matches:
+            continue
+        if grant.team_scope_mode == "all":
+            return all_ids
+        if grant.team_scope_mode == "teams":
+            accessible.update(set(grant.team_ids or []) & set(all_ids))
+    return sorted(accessible)
+
+
+def _grant_to_dict(grant: PermissionGrantModel) -> dict[str, Any]:
+    return {
+        "grant_id": grant.grant_id,
+        "subject_type": grant.subject_type,
+        "subject_id": grant.subject_id,
+        "dataset": grant.dataset,
+        "actions": list(grant.actions or []),
+        "team_scope_mode": grant.team_scope_mode,
+        "team_ids": list(grant.team_ids or []),
+        "active": grant.active,
+        "created_by": grant.created_by,
+        "created_at": grant.created_at.isoformat() if grant.created_at else None,
+    }
+
+
+def _team_to_dict(
+    team: PiTeamModel,
+    *,
+    owner_name: str | None = None,
+    anchor_count: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "team_id": team.team_id,
+        "name": team.name,
+        "aliases": list(team.aliases or []),
+        "owner_operator_id": team.owner_operator_id,
+        "owner_operator_name": owner_name,
+        "guarantee_sound_waves": team.guarantee_sound_waves,
+        "reminder_operator_id": team.reminder_operator_id,
+        "reminder_chat_id": team.reminder_chat_id,
+        "active": team.active,
+        "status": "active" if team.active else "inactive",
+        "anchor_count": anchor_count,
+        "created_at": team.created_at.isoformat() if team.created_at else None,
+    }
+
+
+def _anchor_to_dict(anchor: AnchorModel, teams: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {
+        "anchor_id": anchor.anchor_id,
+        "stage_name": anchor.stage_name,
+        "real_name": anchor.real_name,
+        "aliases": list(anchor.aliases or []),
+        "status": anchor.status,
+        "teams": teams or [],
+        "created_at": anchor.created_at.isoformat() if anchor.created_at else None,
+    }
+
+
+def _user_to_dict(user: UserModel, teams: list[PiTeamModel]) -> dict[str, Any]:
+    managed = [
+        {"team_id": team.team_id, "name": team.name}
+        for team in teams
+        if team.owner_operator_id == user.user_id
+    ]
+    return {
+        "user_id": user.user_id,
+        "name": user.name,
+        "role": user.role,
+        "manager_id": user.manager_id,
+        "feishu_open_id": user.feishu_open_id,
+        "feishu_bound": bool(user.feishu_open_id),
+        "status": user.status,
+        "managed_teams": managed,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+    }
+
+
+def tenant_to_dict(
+    tenant: TenantModel,
+    *,
+    user_count: int = 0,
+    director_name: str | None = None,
+    director_user_id: str | None = None,
+    director_bound: bool = False,
+) -> dict[str, Any]:
+    return {
+        "tenant_key": tenant.tenant_key,
+        "name": tenant.name,
+        "status": tenant.status,
+        "user_count": user_count,
+        "director_name": director_name,
+        "director_user_id": director_user_id,
+        "director_bound": director_bound,
+        "created_at": tenant.created_at.isoformat() if tenant.created_at else None,
+    }
+
+
+def list_tenants(session: Session) -> list[dict[str, Any]]:
+    tenants = session.scalars(select(TenantModel).order_by(TenantModel.created_at)).all()
+    result = []
+    for tenant in tenants:
+        users = session.scalars(
+            select(UserModel).where(UserModel.tenant_key == tenant.tenant_key)
+        ).all()
+        director = next((u for u in users if u.role == "director" and u.status == "active"), None)
+        result.append(
+            tenant_to_dict(
+                tenant,
+                user_count=len(users),
+                director_name=director.name if director else None,
+                director_user_id=director.user_id if director else None,
+                director_bound=bool(director and director.feishu_open_id),
+            )
+        )
+    return result
+
+
+def create_tenant(
+    session: Session,
+    *,
+    name: str,
+    tenant_key: str,
+    director_name: str,
+    director_open_id: str | None,
+    platform_username: str | None = None,
+) -> dict[str, Any]:
+    if session.get(TenantModel, tenant_key) is not None:
+        _fail(409, "公司 tenant_key 已存在")
+    tenant = TenantModel(tenant_key=tenant_key, name=name, status="active")
+    session.add(tenant)
+    director = UserModel(
+        tenant_key=tenant_key,
+        user_id=new_id("usr"),
+        feishu_open_id=director_open_id or None,
+        name=director_name,
+        role="director",
+        manager_id=None,
+        status="active",
+    )
+    session.add(director)
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor_role="platform_admin",
+        dataset="config",
+        resource_type="tenant",
+        resource_id=tenant_key,
+        detail={"created": {"name": name, "director_name": director_name}},
+    )
+    session.commit()
+    return {
+        "tenant": tenant_to_dict(tenant, user_count=1, director_name=director.name),
+        "director": _user_to_dict(director, []),
+    }
+
+
+def create_director(
+    session: Session, tenant_key: str, *, name: str, feishu_open_id: str | None
+) -> dict[str, Any]:
+    _tenant_or_404(session, tenant_key)
+    existing = session.scalars(
+        select(UserModel).where(
+            UserModel.tenant_key == tenant_key,
+            UserModel.role == "director",
+            UserModel.status == "active",
+        )
+    ).first()
+    if existing is not None:
+        _fail(409, "该公司已有总监")
+    if feishu_open_id and _open_id_in_use(session, tenant_key, feishu_open_id):
+        _fail(409, "飞书账号已绑定其他用户")
+    director = UserModel(
+        tenant_key=tenant_key,
+        user_id=new_id("usr"),
+        feishu_open_id=feishu_open_id or None,
+        name=name,
+        role="director",
+        manager_id=None,
+        status="active",
+    )
+    session.add(director)
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor_role="platform_admin",
+        dataset="config",
+        resource_type="user",
+        resource_id=director.user_id,
+        detail={"role": "director", "name": name},
+    )
+    session.commit()
+    return _user_to_dict(director, [])
+
+
+def provision_or_login_by_feishu(
+    session: Session,
+    *,
+    tenant_key: str,
+    open_id: str,
+    display_name: str,
+    company_name: str | None = None,
+) -> tuple[UserModel | None, TenantModel, bool]:
+    """Login by Feishu OAuth, auto-provisioning the first company/user.
+
+    - Existing bound user: return it.
+    - Unknown tenant: create the tenant and bind the first Feishu user as director.
+    - Existing tenant with an unbound active user whose name exactly matches the
+      Feishu display name (unique match): bind that user.
+    - Otherwise return None so the caller can show the "unbound" error.
+    """
+    existing = authenticate_user_by_open_id(session, tenant_key, open_id)
+    tenant = session.get(TenantModel, tenant_key)
+    if tenant is None:
+        resolved_name = (company_name or "").strip() or f"{display_name.strip() or '新用户'}的公司"
+        tenant = TenantModel(tenant_key=tenant_key, name=resolved_name, status="active")
+        session.add(tenant)
+        user = UserModel(
+            tenant_key=tenant_key,
+            user_id=new_id("usr"),
+            feishu_open_id=open_id,
+            name=(display_name or "总监").strip(),
+            role="director",
+            manager_id=None,
+            status="active",
+        )
+        session.add(user)
+        record_audit(
+            session,
+            tenant_key=tenant_key,
+            action="manage",
+            actor=user,
+            dataset="config",
+            resource_type="tenant",
+            resource_id=tenant_key,
+            detail={
+                "auto_provisioned": True,
+                "tenant_name": resolved_name,
+                "director_name": user.name,
+            },
+        )
+        session.commit()
+        return user, tenant, True
+    if existing is not None:
+        return existing, tenant, False
+    unbound = session.scalars(
+        select(UserModel).where(
+            UserModel.tenant_key == tenant_key,
+            UserModel.status == "active",
+            UserModel.feishu_open_id.is_(None),
+        )
+    ).all()
+    name = (display_name or "").strip()
+    matches = [user for user in unbound if user.name == name]
+    if len(matches) == 1:
+        user = matches[0]
+        user.feishu_open_id = open_id
+        record_audit(
+            session,
+            tenant_key=tenant_key,
+            action="bind_feishu",
+            actor=user,
+            resource_type="user",
+            resource_id=user.user_id,
+            detail={"auto_bound_by_name": True},
+        )
+        session.commit()
+        return user, tenant, True
+    return None, tenant, False
+
+
+def _open_id_in_use(session: Session, tenant_key: str, open_id: str) -> bool:
+    existing = session.scalars(
+        select(UserModel).where(
+            UserModel.tenant_key == tenant_key,
+            UserModel.feishu_open_id == open_id,
+        )
+    ).first()
+    return existing is not None
+
+
+def list_users(session: Session, tenant_key: str) -> list[dict[str, Any]]:
+    users = session.scalars(
+        select(UserModel).where(UserModel.tenant_key == tenant_key).order_by(UserModel.created_at)
+    ).all()
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+    ).all()
+    return [_user_to_dict(user, list(teams)) for user in users]
+
+
+def create_user(
+    session: Session, tenant_key: str, payload: UserCreateRequest, actor: UserModel
+) -> dict[str, Any]:
+    _tenant_or_404(session, tenant_key)
+    if payload.role not in ROLES:
+        _fail(400, "角色只能是 operator 或 anchor")
+    if payload.role == "director":
+        _fail(403, "总监仅平台管理员可创建")
+    if payload.feishu_open_id and _open_id_in_use(session, tenant_key, payload.feishu_open_id):
+        _fail(409, "飞书账号已绑定其他用户")
+    manager_id: str | None = None
+    if payload.role == "operator":
+        manager_id = payload.manager_id
+        if manager_id is None:
+            director = session.scalars(
+                select(UserModel).where(
+                    UserModel.tenant_key == tenant_key,
+                    UserModel.role == "director",
+                    UserModel.status == "active",
+                )
+            ).first()
+            if director is None:
+                _fail(400, "公司尚未配置总监")
+            manager_id = director.user_id
+        manager = _user_or_404(session, tenant_key, manager_id)
+        if manager.role != "director" or manager.status != "active":
+            _fail(400, "所属总监必须是本公司的在职总监")
+    user = UserModel(
+        tenant_key=tenant_key,
+        user_id=new_id("usr"),
+        feishu_open_id=payload.feishu_open_id or None,
+        name=payload.name.strip(),
+        role=payload.role,
+        manager_id=manager_id,
+        status="active",
+    )
+    session.add(user)
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="config",
+        resource_type="user",
+        resource_id=user.user_id,
+        detail={"created": {"name": user.name, "role": user.role, "manager_id": manager_id}},
+    )
+    session.commit()
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+    ).all()
+    return _user_to_dict(user, list(teams))
+
+
+def update_user(
+    session: Session,
+    tenant_key: str,
+    user_id: str,
+    payload: UserUpdateRequest,
+    *,
+    fields_set: set[str],
+    actor: UserModel,
+) -> dict[str, Any]:
+    user = _user_or_404(session, tenant_key, user_id)
+    if user.role == "director" and "role" in fields_set:
+        _fail(403, "不能通过此接口修改角色")
+    before: dict[str, Any] = {}
+    if "name" in fields_set and payload.name is not None:
+        if not payload.name.strip():
+            _fail(400, "姓名不能为空")
+        before["name"] = user.name
+        user.name = payload.name.strip()
+    if "manager_id" in fields_set:
+        if payload.manager_id is None:
+            if user.role == "operator":
+                _fail(400, "运营必须指定所属总监")
+        else:
+            manager = _user_or_404(session, tenant_key, payload.manager_id)
+            if manager.role != "director" or manager.status != "active":
+                _fail(400, "所属总监必须是本公司的在职总监")
+            before["manager_id"] = user.manager_id
+            user.manager_id = payload.manager_id
+    if "status" in fields_set and payload.status is not None:
+        if payload.status not in USER_STATUSES:
+            _fail(400, "用户状态只能是 active 或 disabled")
+        if payload.status == "disabled":
+            if user.user_id == actor.user_id:
+                _fail(400, "不能停用自己")
+            owned = session.scalars(
+                select(PiTeamModel).where(
+                    PiTeamModel.tenant_key == tenant_key,
+                    PiTeamModel.owner_operator_id == user.user_id,
+                    PiTeamModel.active.is_(True),
+                )
+            ).first()
+            if owned is not None:
+                _fail(400, "该运营仍负责启用中的团队，请先转交负责人")
+            if user.role == "director":
+                other_director = session.scalars(
+                    select(UserModel).where(
+                        UserModel.tenant_key == tenant_key,
+                        UserModel.role == "director",
+                        UserModel.status == "active",
+                        UserModel.user_id != user.user_id,
+                    )
+                ).first()
+                if other_director is None:
+                    _fail(400, "公司必须保留一个启用中的总监")
+        before["status"] = user.status
+        user.status = payload.status
+    if "feishu_open_id" in fields_set:
+        open_id = payload.feishu_open_id.strip() if payload.feishu_open_id else None
+        if open_id:
+            existing = session.scalars(
+                select(UserModel).where(
+                    UserModel.tenant_key == tenant_key,
+                    UserModel.feishu_open_id == open_id,
+                    UserModel.user_id != user.user_id,
+                )
+            ).first()
+            if existing is not None:
+                _fail(409, "飞书账号已绑定其他用户")
+        before["feishu_open_id"] = user.feishu_open_id
+        user.feishu_open_id = open_id or None
+    status_before = before.get("status", user.status)
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="config",
+        resource_type="user",
+        resource_id=user.user_id,
+        detail={"before": before, "after_status": status_before},
+    )
+    session.commit()
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+    ).all()
+    return _user_to_dict(user, list(teams))
+
+
+def build_bind_link(
+    session: Session,
+    tenant_key: str,
+    user_id: str,
+    *,
+    base_url: str,
+    secret: str,
+    actor: UserModel | None = None,
+    actor_role: str | None = None,
+) -> dict[str, Any]:
+    user = _user_or_404(session, tenant_key, user_id)
+    expires = int(time.time()) + 15 * 60
+    token = sign_payload(
+        {"k": "bind", "t": tenant_key, "u": user.user_id, "exp": expires}, secret,
+    )
+    url = f"{base_url.rstrip('/')}/api/auth/feishu/authorize?bind_token={token}"
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="bind_link",
+        actor=actor,
+        actor_role=actor_role,
+        resource_type="user",
+        resource_id=user.user_id,
+        detail={"expires_at": expires},
+    )
+    session.commit()
+    return {"url": url, "expires_in": 900}
+
+
+def unbind_feishu(
+    session: Session, tenant_key: str, user_id: str, actor: UserModel
+) -> dict[str, Any]:
+    user = _user_or_404(session, tenant_key, user_id)
+    old = user.feishu_open_id
+    user.feishu_open_id = None
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        resource_type="user",
+        resource_id=user.user_id,
+        detail={"unbind_open_id": old},
+    )
+    session.commit()
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+    ).all()
+    return _user_to_dict(user, list(teams))
+
+
+def _validate_owner(session: Session, tenant_key: str, owner_id: str) -> UserModel:
+    owner = _user_or_404(session, tenant_key, owner_id)
+    if owner.role != "operator" or owner.status != "active":
+        _fail(400, "负责人必须是本公司的在职运营")
+    return owner
+
+
+def _validate_team_name_and_aliases(
+    session: Session,
+    tenant_key: str,
+    name: str,
+    aliases: list[str],
+    *,
+    exclude_team_id: str | None = None,
+) -> list[str]:
+    cleaned = _clean_aliases(aliases)
+    if len(set(cleaned)) != len(cleaned):
+        _fail(400, "团队别名不能重复")
+    if name in cleaned:
+        _fail(400, "团队别名不能与团名相同")
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+    ).all()
+    for other in teams:
+        if other.team_id == exclude_team_id:
+            continue
+        if other.name == name:
+            _fail(409, "团队名称已存在")
+        other_aliases = set(other.aliases or [])
+        if cleaned and (set(cleaned) & other_aliases or name in other_aliases or other.name in cleaned):
+            _fail(409, f"团队别名与团队「{other.name}」冲突")
+    return cleaned
+
+
+def _validate_chat(
+    session: Session,
+    tenant_key: str,
+    chat_id: str | None,
+    *,
+    exclude_team_id: str | None = None,
+) -> None:
+    if not chat_id:
+        return
+    existing = session.scalars(
+        select(PiTeamModel).where(
+            PiTeamModel.tenant_key == tenant_key,
+            PiTeamModel.reminder_chat_id == chat_id,
+        )
+    ).all()
+    for other in existing:
+        if other.team_id != exclude_team_id:
+            _fail(409, f"该飞书群已绑定团队「{other.name}」")
+
+
+def _team_anchor_counts(session: Session, tenant_key: str) -> dict[str, int]:
+    rows = session.execute(
+        select(TeamAnchorModel.team_id, TeamAnchorModel.anchor_id).where(
+            TeamAnchorModel.tenant_key == tenant_key,
+            TeamAnchorModel.is_active.is_(True),
+        )
+    ).all()
+    counts: dict[str, int] = {}
+    for team_id, _ in rows:
+        counts[team_id] = counts.get(team_id, 0) + 1
+    return counts
+
+
+def _tenants_user_names(session: Session, tenant_key: str) -> dict[str, str]:
+    users = session.scalars(
+        select(UserModel).where(UserModel.tenant_key == tenant_key)
+    ).all()
+    return {user.user_id: user.name for user in users}
+
+
+def list_teams(
+    session: Session, tenant_key: str, accessible_ids: list[str] | None = None
+) -> list[dict[str, Any]]:
+    query = select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+    if accessible_ids is not None:
+        if not accessible_ids:
+            return []
+        query = query.where(PiTeamModel.team_id.in_(accessible_ids))
+    teams = session.scalars(query.order_by(PiTeamModel.name)).all()
+    names = _tenants_user_names(session, tenant_key)
+    counts = _team_anchor_counts(session, tenant_key)
+    return [
+        _team_to_dict(
+            team,
+            owner_name=names.get(team.owner_operator_id or ""),
+            anchor_count=counts.get(team.team_id, 0),
+        )
+        for team in teams
+    ]
+
+
+def create_team(
+    session: Session, tenant_key: str, payload: TeamCreateRequest, actor: UserModel
+) -> dict[str, Any]:
+    _tenant_or_404(session, tenant_key)
+    name = payload.name.strip()
+    aliases = _validate_team_name_and_aliases(session, tenant_key, name, payload.aliases)
+    _validate_owner(session, tenant_key, payload.owner_operator_id)
+    if payload.guarantee_sound_waves is not None and payload.guarantee_sound_waves < 0:
+        _fail(400, "保底音浪不能为负数")
+    _validate_chat(session, tenant_key, payload.reminder_chat_id)
+    team = PiTeamModel(
+        tenant_key=tenant_key,
+        team_id=new_id("team"),
+        name=name,
+        active=bool(payload.active),
+        guarantee_sound_waves=payload.guarantee_sound_waves,
+        reminder_operator_id=None,
+        reminder_chat_id=payload.reminder_chat_id,
+        owner_operator_id=payload.owner_operator_id,
+        aliases=aliases,
+    )
+    session.add(team)
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="config",
+        team_id=team.team_id,
+        resource_type="team",
+        resource_id=team.team_id,
+        detail={"created": {"name": name, "owner_operator_id": payload.owner_operator_id}},
+    )
+    session.commit()
+    names = _tenants_user_names(session, tenant_key)
+    return _team_to_dict(team, owner_name=names.get(team.owner_operator_id or ""), anchor_count=0)
+
+
+def update_team(
+    session: Session,
+    tenant_key: str,
+    team_id: str,
+    payload: TeamUpdateRequest,
+    *,
+    fields_set: set[str],
+    actor: UserModel,
+) -> dict[str, Any]:
+    team = _team_or_404(session, tenant_key, team_id)
+    before: dict[str, Any] = {}
+    if "name" in fields_set and payload.name is not None:
+        name = payload.name.strip()
+        aliases = payload.aliases if "aliases" in fields_set and payload.aliases is not None else list(team.aliases or [])
+        _validate_team_name_and_aliases(
+            session, tenant_key, name, aliases, exclude_team_id=team.team_id,
+        )
+        before["name"] = team.name
+        team.name = name
+    elif "aliases" in fields_set and payload.aliases is not None:
+        team.aliases = _validate_team_name_and_aliases(
+            session, tenant_key, team.name, payload.aliases, exclude_team_id=team.team_id,
+        )
+    if "owner_operator_id" in fields_set and payload.owner_operator_id is not None:
+        _validate_owner(session, tenant_key, payload.owner_operator_id)
+        before["owner_operator_id"] = team.owner_operator_id
+        team.owner_operator_id = payload.owner_operator_id
+    if "guarantee_sound_waves" in fields_set:
+        if payload.guarantee_sound_waves is not None and payload.guarantee_sound_waves < 0:
+            _fail(400, "保底音浪不能为负数")
+        before["guarantee_sound_waves"] = team.guarantee_sound_waves
+        team.guarantee_sound_waves = payload.guarantee_sound_waves
+    if "reminder_chat_id" in fields_set:
+        _validate_chat(
+            session, tenant_key, payload.reminder_chat_id, exclude_team_id=team.team_id,
+        )
+        before["reminder_chat_id"] = team.reminder_chat_id
+        team.reminder_chat_id = payload.reminder_chat_id
+    if "active" in fields_set and payload.active is not None:
+        before["active"] = team.active
+        team.active = payload.active
+    if before:
+        record_audit(
+            session,
+            tenant_key=tenant_key,
+            action="manage",
+            actor=actor,
+            dataset="config",
+            team_id=team.team_id,
+            resource_type="team",
+            resource_id=team.team_id,
+            detail={"before": before},
+        )
+    session.commit()
+    names = _tenants_user_names(session, tenant_key)
+    counts = _team_anchor_counts(session, tenant_key)
+    return _team_to_dict(
+        team, owner_name=names.get(team.owner_operator_id or ""),
+        anchor_count=counts.get(team.team_id, 0),
+    )
+
+
+def team_detail(session: Session, tenant_key: str, team_id: str) -> dict[str, Any]:
+    team = _team_or_404(session, tenant_key, team_id)
+    names = _tenants_user_names(session, tenant_key)
+    rows = session.execute(
+        select(TeamAnchorModel, AnchorModel)
+        .join(
+            AnchorModel,
+            (TeamAnchorModel.tenant_key == AnchorModel.tenant_key)
+            & (TeamAnchorModel.anchor_id == AnchorModel.anchor_id),
+        )
+        .where(
+            TeamAnchorModel.tenant_key == tenant_key,
+            TeamAnchorModel.team_id == team_id,
+        )
+        .order_by(AnchorModel.stage_name)
+    ).all()
+    anchors = [
+        {
+            "anchor_id": anchor.anchor_id,
+            "stage_name": anchor.stage_name,
+            "real_name": anchor.real_name,
+            "aliases": list(anchor.aliases or []),
+            "status": anchor.status,
+            "first_live_date": link.first_live_date.isoformat() if link.first_live_date else None,
+            "joined_at": link.joined_at.isoformat() if link.joined_at else None,
+            "left_at": link.left_at.isoformat() if link.left_at else None,
+            "is_active": link.is_active,
+        }
+        for link, anchor in rows
+    ]
+    data = _team_to_dict(
+        team,
+        owner_name=names.get(team.owner_operator_id or ""),
+        anchor_count=sum(1 for item in anchors if item["is_active"]),
+    )
+    data["anchors"] = anchors
+    return data
+
+
+def bind_chat(
+    session: Session, tenant_key: str, team_id: str, chat_id: str, actor: UserModel
+) -> dict[str, Any]:
+    team = _team_or_404(session, tenant_key, team_id)
+    _validate_chat(session, tenant_key, chat_id, exclude_team_id=team.team_id)
+    before = team.reminder_chat_id
+    team.reminder_chat_id = chat_id
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="config",
+        team_id=team.team_id,
+        resource_type="team",
+        resource_id=team.team_id,
+        detail={"reminder_chat_id": {"before": before, "after": chat_id}},
+    )
+    session.commit()
+    names = _tenants_user_names(session, tenant_key)
+    counts = _team_anchor_counts(session, tenant_key)
+    return _team_to_dict(
+        team, owner_name=names.get(team.owner_operator_id or ""),
+        anchor_count=counts.get(team.team_id, 0),
+    )
+
+
+def unbind_chat(session: Session, tenant_key: str, team_id: str, actor: UserModel) -> dict[str, Any]:
+    team = _team_or_404(session, tenant_key, team_id)
+    before = team.reminder_chat_id
+    team.reminder_chat_id = None
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="config",
+        team_id=team.team_id,
+        resource_type="team",
+        resource_id=team.team_id,
+        detail={"reminder_chat_id": {"before": before, "after": None}},
+    )
+    session.commit()
+    names = _tenants_user_names(session, tenant_key)
+    counts = _team_anchor_counts(session, tenant_key)
+    return _team_to_dict(
+        team, owner_name=names.get(team.owner_operator_id or ""),
+        anchor_count=counts.get(team.team_id, 0),
+    )
+
+
+def list_anchors(
+    session: Session, tenant_key: str, accessible_ids: list[str] | None = None
+) -> list[dict[str, Any]]:
+    anchors = session.scalars(
+        select(AnchorModel).where(AnchorModel.tenant_key == tenant_key).order_by(AnchorModel.stage_name)
+    ).all()
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+    ).all()
+    team_by_id = {team.team_id: team for team in teams}
+    links = session.scalars(
+        select(TeamAnchorModel).where(TeamAnchorModel.tenant_key == tenant_key)
+    ).all()
+    links_by_anchor: dict[str, list[TeamAnchorModel]] = {}
+    for link in links:
+        if accessible_ids is not None and link.team_id not in accessible_ids:
+            continue
+        links_by_anchor.setdefault(link.anchor_id, []).append(link)
+    result = []
+    for anchor in anchors:
+        anchor_links = links_by_anchor.get(anchor.anchor_id, [])
+        if accessible_ids is not None and not anchor_links:
+            continue
+        team_items = [
+            {
+                "team_id": link.team_id,
+                "name": team_by_id[link.team_id].name if link.team_id in team_by_id else link.team_id,
+                "first_live_date": link.first_live_date.isoformat() if link.first_live_date else None,
+                "joined_at": link.joined_at.isoformat() if link.joined_at else None,
+                "left_at": link.left_at.isoformat() if link.left_at else None,
+                "is_active": link.is_active,
+            }
+            for link in anchor_links
+        ]
+        result.append(_anchor_to_dict(anchor, team_items))
+    return result
+
+
+def create_anchor(
+    session: Session, tenant_key: str, payload: AnchorCreateRequest, actor: UserModel
+) -> dict[str, Any]:
+    _tenant_or_404(session, tenant_key)
+    if payload.status not in ANCHOR_STATUSES:
+        _fail(400, "主播状态不合法")
+    anchor = AnchorModel(
+        tenant_key=tenant_key,
+        anchor_id=new_id("anc"),
+        stage_name=payload.stage_name.strip(),
+        real_name=(payload.real_name or "").strip() or None,
+        aliases=_clean_aliases(payload.aliases),
+        status=payload.status,
+    )
+    session.add(anchor)
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="anchors",
+        resource_type="anchor",
+        resource_id=anchor.anchor_id,
+        detail={"created": {"stage_name": anchor.stage_name}},
+    )
+    session.commit()
+    return _anchor_to_dict(anchor, [])
+
+
+def update_anchor(
+    session: Session,
+    tenant_key: str,
+    anchor_id: str,
+    payload: AnchorUpdateRequest,
+    *,
+    fields_set: set[str],
+    actor: UserModel,
+) -> dict[str, Any]:
+    anchor = _anchor_or_404(session, tenant_key, anchor_id)
+    before: dict[str, Any] = {}
+    if "stage_name" in fields_set and payload.stage_name is not None:
+        before["stage_name"] = anchor.stage_name
+        anchor.stage_name = payload.stage_name.strip()
+    if "real_name" in fields_set:
+        before["real_name"] = anchor.real_name
+        anchor.real_name = (payload.real_name or "").strip() or None
+    if "aliases" in fields_set and payload.aliases is not None:
+        before["aliases"] = list(anchor.aliases or [])
+        anchor.aliases = _clean_aliases(payload.aliases)
+    if "status" in fields_set and payload.status is not None:
+        if payload.status not in ANCHOR_STATUSES:
+            _fail(400, "主播状态不合法")
+        before["status"] = anchor.status
+        anchor.status = payload.status
+    if before:
+        record_audit(
+            session,
+            tenant_key=tenant_key,
+            action="manage",
+            actor=actor,
+            dataset="anchors",
+            resource_type="anchor",
+            resource_id=anchor.anchor_id,
+            detail={"before": before},
+        )
+    session.commit()
+    return _anchor_to_dict(anchor, [])
+
+
+def add_team_anchor(
+    session: Session,
+    tenant_key: str,
+    team_id: str,
+    payload: TeamAnchorCreateRequest,
+    actor: UserModel,
+) -> dict[str, Any]:
+    _team_or_404(session, tenant_key, team_id)
+    _anchor_or_404(session, tenant_key, payload.anchor_id)
+    if payload.first_live_date and payload.first_live_date > date.today():
+        _fail(400, "首播日期不能晚于今天")
+    joined = payload.joined_at or date.today()
+    if payload.first_live_date and payload.first_live_date > joined:
+        _fail(400, "首播日期不能晚于加入日期")
+    link = session.get(TeamAnchorModel, (tenant_key, team_id, payload.anchor_id))
+    if link is None:
+        link = TeamAnchorModel(
+            tenant_key=tenant_key,
+            team_id=team_id,
+            anchor_id=payload.anchor_id,
+            first_live_date=payload.first_live_date,
+            joined_at=joined,
+            is_active=payload.is_active,
+        )
+        session.add(link)
+    else:
+        link.first_live_date = payload.first_live_date
+        link.joined_at = joined
+        link.is_active = payload.is_active
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="anchors",
+        team_id=team_id,
+        resource_type="team_anchor",
+        resource_id=payload.anchor_id,
+        detail={"team_id": team_id, "first_live_date": str(payload.first_live_date)},
+    )
+    session.commit()
+    return team_detail(session, tenant_key, team_id)
+
+
+def update_team_anchor(
+    session: Session,
+    tenant_key: str,
+    team_id: str,
+    anchor_id: str,
+    payload: TeamAnchorUpdateRequest,
+    *,
+    fields_set: set[str],
+    actor: UserModel,
+) -> dict[str, Any]:
+    _team_or_404(session, tenant_key, team_id)
+    _anchor_or_404(session, tenant_key, anchor_id)
+    link = session.get(TeamAnchorModel, (tenant_key, team_id, anchor_id))
+    if link is None:
+        _fail(404, "该主播不在团内")
+    if "first_live_date" in fields_set:
+        if payload.first_live_date and payload.first_live_date > date.today():
+            _fail(400, "首播日期不能晚于今天")
+        link.first_live_date = payload.first_live_date
+    if "joined_at" in fields_set and payload.joined_at is not None:
+        link.joined_at = payload.joined_at
+    if "left_at" in fields_set:
+        link.left_at = payload.left_at
+    if "is_active" in fields_set and payload.is_active is not None:
+        link.is_active = payload.is_active
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="anchors",
+        team_id=team_id,
+        resource_type="team_anchor",
+        resource_id=anchor_id,
+        detail={"active": link.is_active, "left_at": str(link.left_at)},
+    )
+    session.commit()
+    return team_detail(session, tenant_key, team_id)
+
+
+def list_pending_mappings(
+    session: Session, tenant_key: str, accessible_ids: list[str] | None = None
+) -> list[dict[str, Any]]:
+    query = select(AnchorPerformanceDailyModel).where(
+        AnchorPerformanceDailyModel.tenant_key == tenant_key,
+        AnchorPerformanceDailyModel.anchor_id.is_(None),
+    )
+    if accessible_ids is not None:
+        if not accessible_ids:
+            return []
+        query = query.where(AnchorPerformanceDailyModel.team_id.in_(accessible_ids))
+    rows = session.scalars(
+        query.order_by(
+            AnchorPerformanceDailyModel.biz_date.desc(),
+            AnchorPerformanceDailyModel.team_id,
+            AnchorPerformanceDailyModel.anchor_raw_name,
+        )
+    ).all()
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+    ).all()
+    names = {team.team_id: team.name for team in teams}
+    return [
+        {
+            "id": row.id,
+            "team_id": row.team_id,
+            "team_name": names.get(row.team_id, row.team_id),
+            "biz_date": row.biz_date.isoformat(),
+            "anchor_raw_name": row.anchor_raw_name,
+            "is_main_account": row.is_main_account,
+            "wave": row.wave,
+            "source_artifact_id": row.source_artifact_id,
+        }
+        for row in rows
+    ]
+
+
+def _append_alias(session: Session, anchor: AnchorModel, raw_name: str) -> None:
+    aliases = list(anchor.aliases or [])
+    if raw_name not in aliases:
+        aliases.append(raw_name)
+        anchor.aliases = aliases
+
+
+def confirm_mapping(
+    session: Session, tenant_key: str, payload: AnchorMappingConfirmRequest, actor: UserModel
+) -> dict[str, Any]:
+    _team_or_404(session, tenant_key, payload.team_id)
+    anchor = _anchor_or_404(session, tenant_key, payload.anchor_id)
+    link = session.get(TeamAnchorModel, (tenant_key, payload.team_id, anchor.anchor_id))
+    if link is None:
+        _fail(400, "该主播未加入该团，请先在团队详情添加主播")
+    rows = session.scalars(
+        select(AnchorPerformanceDailyModel).where(
+            AnchorPerformanceDailyModel.tenant_key == tenant_key,
+            AnchorPerformanceDailyModel.team_id == payload.team_id,
+            AnchorPerformanceDailyModel.anchor_raw_name == payload.anchor_raw_name,
+            AnchorPerformanceDailyModel.anchor_id.is_(None),
+        )
+    ).all()
+    if not rows:
+        _fail(404, "没有待确认的映射记录")
+    for row in rows:
+        row.anchor_id = anchor.anchor_id
+    _append_alias(session, anchor, payload.anchor_raw_name)
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="anchors",
+        team_id=payload.team_id,
+        resource_type="anchor_mapping",
+        resource_id=anchor.anchor_id,
+        detail={"anchor_raw_name": payload.anchor_raw_name, "rows": len(rows)},
+    )
+    session.commit()
+    return {
+        "matched": len(rows),
+        "anchor_id": anchor.anchor_id,
+        "anchor_raw_name": payload.anchor_raw_name,
+        "team_id": payload.team_id,
+    }
+
+
+def create_anchor_from_mapping(
+    session: Session, tenant_key: str, payload: AnchorMappingNewRequest, actor: UserModel
+) -> dict[str, Any]:
+    _team_or_404(session, tenant_key, payload.team_id)
+    rows = session.scalars(
+        select(AnchorPerformanceDailyModel).where(
+            AnchorPerformanceDailyModel.tenant_key == tenant_key,
+            AnchorPerformanceDailyModel.team_id == payload.team_id,
+            AnchorPerformanceDailyModel.anchor_raw_name == payload.anchor_raw_name,
+            AnchorPerformanceDailyModel.anchor_id.is_(None),
+        )
+    ).all()
+    if not rows:
+        _fail(404, "没有待确认的映射记录")
+    anchor = AnchorModel(
+        tenant_key=tenant_key,
+        anchor_id=new_id("anc"),
+        stage_name=payload.stage_name.strip(),
+        real_name=(payload.real_name or "").strip() or None,
+        aliases=[payload.anchor_raw_name],
+        status="active",
+    )
+    session.add(anchor)
+    link = session.get(TeamAnchorModel, (tenant_key, payload.team_id, anchor.anchor_id))
+    if link is None:
+        session.add(
+            TeamAnchorModel(
+                tenant_key=tenant_key,
+                team_id=payload.team_id,
+                anchor_id=anchor.anchor_id,
+                first_live_date=None,
+                joined_at=date.today(),
+                is_active=True,
+            )
+        )
+    for row in rows:
+        row.anchor_id = anchor.anchor_id
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="anchors",
+        team_id=payload.team_id,
+        resource_type="anchor",
+        resource_id=anchor.anchor_id,
+        detail={"created_from_mapping": payload.anchor_raw_name, "rows": len(rows)},
+    )
+    session.commit()
+    return {
+        "matched": len(rows),
+        "anchor": _anchor_to_dict(anchor, []),
+    }
+
+
+def create_grant(
+    session: Session,
+    tenant_key: str,
+    user_id: str,
+    payload: GrantCreateRequest,
+    actor: UserModel,
+) -> dict[str, Any]:
+    target = _user_or_404(session, tenant_key, user_id)
+    if target.role == "director":
+        _fail(400, "总监拥有全部权限，无需单独授权")
+    if target.role != "operator":
+        _fail(400, "只有运营可以配置权限")
+    if target.status != "active":
+        _fail(400, "不能给已停用的用户授权")
+    if payload.dataset not in DATASETS:
+        _fail(400, "未知的数据集")
+    actions = list(dict.fromkeys(payload.actions))
+    if not actions or any(action not in ACTIONS for action in actions):
+        _fail(400, "动作不合法")
+    if payload.team_scope_mode not in TEAM_SCOPE_MODES:
+        _fail(400, "团队范围模式不合法")
+    team_ids = list(dict.fromkeys(payload.team_ids))
+    if payload.team_scope_mode == "teams":
+        if not team_ids:
+            _fail(400, "指定团模式必须选择至少一个团")
+        existing_ids = set(
+            session.scalars(
+                select(PiTeamModel.team_id).where(
+                    PiTeamModel.tenant_key == tenant_key,
+                    PiTeamModel.team_id.in_(team_ids),
+                )
+            ).all()
+        )
+        if set(team_ids) - existing_ids:
+            _fail(400, "指定的团不存在")
+    else:
+        team_ids = []
+    grant = PermissionGrantModel(
+        grant_id=str(uuid.uuid4()),
+        tenant_key=tenant_key,
+        subject_type="user",
+        subject_id=target.user_id,
+        dataset=payload.dataset,
+        actions=actions,
+        team_scope_mode=payload.team_scope_mode,
+        team_ids=team_ids,
+        active=True,
+        created_by=actor.user_id,
+    )
+    session.add(grant)
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="config",
+        resource_type="permission_grant",
+        resource_id=grant.grant_id,
+        detail={
+            "subject_id": target.user_id,
+            "dataset": grant.dataset,
+            "actions": grant.actions,
+            "team_scope_mode": grant.team_scope_mode,
+            "team_ids": grant.team_ids,
+        },
+    )
+    session.commit()
+    return _grant_to_dict(grant)
+
+
+def list_grants(session: Session, tenant_key: str, user_id: str) -> list[dict[str, Any]]:
+    grants = session.scalars(
+        select(PermissionGrantModel).where(
+            PermissionGrantModel.tenant_key == tenant_key,
+            PermissionGrantModel.subject_type == "user",
+            PermissionGrantModel.subject_id == user_id,
+        ).order_by(PermissionGrantModel.created_at)
+    ).all()
+    return [_grant_to_dict(grant) for grant in grants]
+
+
+def effective_permissions(session: Session, user: UserModel) -> dict[str, Any]:
+    if user.role == "director":
+        return {
+            "user_id": user.user_id,
+            "role": user.role,
+            "director": True,
+            "defaults": {},
+            "grants": [],
+            "team_scope_default": "all",
+        }
+    if user.role != "operator":
+        return {
+            "user_id": user.user_id,
+            "role": user.role,
+            "director": False,
+            "defaults": {},
+            "grants": [],
+            "team_scope_default": "none",
+        }
+    return {
+        "user_id": user.user_id,
+        "role": user.role,
+        "director": False,
+        "defaults": {key: list(value) for key, value in DEFAULT_OPERATOR_PERMISSIONS.items()},
+        "grants": list_grants(session, user.tenant_key, user.user_id),
+        "team_scope_default": "owned",
+    }
+
+
+def update_grant(
+    session: Session,
+    tenant_key: str,
+    grant_id: str,
+    payload: GrantUpdateRequest,
+    *,
+    fields_set: set[str],
+    actor: UserModel,
+) -> dict[str, Any]:
+    grant = session.get(PermissionGrantModel, grant_id)
+    if grant is None or grant.tenant_key != tenant_key:
+        _fail(404, "授权记录不存在")
+    before: dict[str, Any] = {}
+    if "actions" in fields_set and payload.actions is not None:
+        actions = list(dict.fromkeys(payload.actions))
+        if not actions or any(action not in ACTIONS for action in actions):
+            _fail(400, "动作不合法")
+        before["actions"] = list(grant.actions or [])
+        grant.actions = actions
+    if "team_scope_mode" in fields_set and payload.team_scope_mode is not None:
+        if payload.team_scope_mode not in TEAM_SCOPE_MODES:
+            _fail(400, "团队范围模式不合法")
+        before["team_scope_mode"] = grant.team_scope_mode
+        grant.team_scope_mode = payload.team_scope_mode
+    if "team_ids" in fields_set and payload.team_ids is not None:
+        team_ids = list(dict.fromkeys(payload.team_ids))
+        if grant.team_scope_mode == "teams" and not team_ids:
+            _fail(400, "指定团模式必须选择至少一个团")
+        if team_ids:
+            existing_ids = set(
+                session.scalars(
+                    select(PiTeamModel.team_id).where(
+                        PiTeamModel.tenant_key == tenant_key,
+                        PiTeamModel.team_id.in_(team_ids),
+                    )
+                ).all()
+            )
+            if set(team_ids) - existing_ids:
+                _fail(400, "指定的团不存在")
+        before["team_ids"] = list(grant.team_ids or [])
+        grant.team_ids = team_ids if grant.team_scope_mode == "teams" else []
+    if "active" in fields_set and payload.active is not None:
+        before["active"] = grant.active
+        grant.active = payload.active
+    if before:
+        record_audit(
+            session,
+            tenant_key=tenant_key,
+            action="manage",
+            actor=actor,
+            dataset="config",
+            resource_type="permission_grant",
+            resource_id=grant.grant_id,
+            detail={"before": before},
+        )
+    session.commit()
+    return _grant_to_dict(grant)
+
+
+def delete_grant(session: Session, tenant_key: str, grant_id: str, actor: UserModel) -> dict[str, Any]:
+    grant = session.get(PermissionGrantModel, grant_id)
+    if grant is None or grant.tenant_key != tenant_key:
+        _fail(404, "授权记录不存在")
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="config",
+        resource_type="permission_grant",
+        resource_id=grant.grant_id,
+        detail={"deleted": _grant_to_dict(grant)},
+    )
+    session.delete(grant)
+    session.commit()
+    return {"grant_id": grant_id, "deleted": True}
+
+
+def list_audit_logs(
+    session: Session,
+    tenant_key: str,
+    *,
+    limit: int = 100,
+    action: str | None = None,
+    team_id: str | None = None,
+    actor_id: str | None = None,
+    decision: str | None = None,
+) -> list[dict[str, Any]]:
+    query = select(AuditLogModel).where(AuditLogModel.tenant_key == tenant_key)
+    if action:
+        query = query.where(AuditLogModel.action == action)
+    if team_id:
+        query = query.where(AuditLogModel.team_id == team_id)
+    if actor_id:
+        query = query.where(AuditLogModel.actor_id == actor_id)
+    if decision:
+        query = query.where(AuditLogModel.decision == decision)
+    rows = session.scalars(
+        query.order_by(AuditLogModel.created_at.desc(), AuditLogModel.id.desc()).limit(min(limit, 500))
+    ).all()
+    users = session.scalars(
+        select(UserModel).where(UserModel.tenant_key == tenant_key)
+    ).all()
+    names = {user.user_id: user.name for user in users}
+    return [
+        {
+            "id": row.id,
+            "tenant_key": row.tenant_key,
+            "actor_id": row.actor_id,
+            "actor_name": names.get(row.actor_id or "", row.actor_role or ""),
+            "actor_role": row.actor_role,
+            "team_id": row.team_id,
+            "dataset": row.dataset,
+            "action": row.action,
+            "resource_type": row.resource_type,
+            "resource_id": row.resource_id,
+            "decision": row.decision,
+            "detail": row.detail,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in rows
+    ]
+
+
+def delete_user(
+    session: Session, tenant_key: str, user_id: str, actor: UserModel
+) -> dict[str, Any]:
+    user = _user_or_404(session, tenant_key, user_id)
+    if user.user_id == actor.user_id:
+        _fail(400, "不能删除自己")
+    if user.role == "director":
+        _fail(403, "总监账号请由平台管理员处理")
+    owned = session.scalars(
+        select(PiTeamModel).where(
+            PiTeamModel.tenant_key == tenant_key,
+            PiTeamModel.owner_operator_id == user.user_id,
+        )
+    ).first()
+    if owned is not None:
+        _fail(400, "该用户仍是团队负责人，请先转交负责人")
+    grants = session.scalars(
+        select(PermissionGrantModel).where(
+            PermissionGrantModel.tenant_key == tenant_key,
+            PermissionGrantModel.subject_type == "user",
+            PermissionGrantModel.subject_id == user.user_id,
+        )
+    ).all()
+    grant_ids = [grant.grant_id for grant in grants]
+    for grant in grants:
+        session.delete(grant)
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="delete",
+        actor=actor,
+        dataset="config",
+        resource_type="user",
+        resource_id=user.user_id,
+        detail={"name": user.name, "role": user.role, "deleted_grants": grant_ids},
+    )
+    session.delete(user)
+    session.commit()
+    return {"user_id": user_id, "deleted": True}
+
+
+def authenticate_user_by_open_id(
+    session: Session, tenant_key: str, open_id: str
+) -> UserModel | None:
+    return session.scalars(
+        select(UserModel).where(
+            UserModel.tenant_key == tenant_key,
+            UserModel.feishu_open_id == open_id,
+            UserModel.status == "active",
+        )
+    ).first()
+
+
+def list_chats(client: FeishuAdminClient) -> list[dict[str, Any]]:
+    try:
+        return client.list_chats()
+    except Exception as exc:  # noqa: BLE001 - external API boundary
+        _fail(
+            502,
+            f"获取飞书群列表失败：{exc}。请确认应用已开通群信息读取权限"
+            "（im:chat:readonly / im:chat / im:chat.group_info:readonly 任一），"
+            "且机器人已在目标群内。",
+        )
+
+
+def list_feishu_users(client: FeishuAdminClient, query: str = "") -> list[dict[str, Any]]:
+    try:
+        users = client.list_contact_users()
+    except Exception as exc:  # noqa: BLE001 - external API boundary
+        _fail(
+            502,
+            f"读取飞书通讯录失败：{exc}。请确认应用已开通通讯录读取权限"
+            "（如 contact:user.base:readonly、contact:department.base:readonly），"
+            "通讯录权限范围覆盖相关员工，并已发布应用版本。",
+        )
+    keyword = query.strip().lower()
+    if keyword:
+        users = [
+            item for item in users
+            if keyword in item["name"].lower() or keyword in item["open_id"].lower()
+        ]
+    return users[:200]
+
+
+def send_test_message(client: FeishuAdminClient, chat_id: str) -> dict[str, Any]:
+    try:
+        return client.send_text(chat_id, "运营后台测试消息：机器人与群绑定正常。")
+    except Exception as exc:  # noqa: BLE001 - external API boundary
+        _fail(502, f"发送测试消息失败：{exc}")

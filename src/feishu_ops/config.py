@@ -24,6 +24,15 @@ class Settings(BaseSettings):
     vision_confidence_threshold: float = 0.85
     pi_agent_url: str = "http://pi-agent:8090"
     pi_agent_timeout_seconds: float = 120.0
+    admin_username: str = "admin"
+    admin_password: str = ""
+    admin_password_hash: str = ""
+    admin_session_secret: str = ""
+    admin_oauth_redirect_uri: str = ""
+    admin_public_base_url: str = ""
+    admin_dev_login: bool = False
+    admin_cookie_secure: bool = False
+    admin_auto_provision: bool = True
 
     model_config = SettingsConfigDict(
         env_file=".env",

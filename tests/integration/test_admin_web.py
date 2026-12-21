@@ -1,0 +1,481 @@
+from datetime import date
+
+import httpx
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
+from feishu_ops.config import Settings
+from feishu_ops.main import create_app
+from feishu_ops.persistence.models import (
+    AnchorModel,
+    AnchorPerformanceDailyModel,
+    AuditLogModel,
+    Base,
+    PiTeamModel,
+    TeamAnchorModel,
+    UserModel,
+)
+
+
+def session_factory(db_path):
+    engine = create_engine(f"sqlite+pysqlite:///{db_path}")
+    Base.metadata.create_all(engine)
+
+    def factory() -> Session:
+        return Session(engine)
+
+    return factory
+
+
+def settings() -> Settings:
+    return Settings(
+        admin_username="admin",
+        admin_password="admin-pass",
+        admin_session_secret="test-session-secret",
+        admin_dev_login=True,
+        admin_public_base_url="https://admin.example",
+    )
+
+
+async def login_platform(client: httpx.AsyncClient) -> str:
+    response = await client.post(
+        "/api/auth/platform-login",
+        json={"username": "admin", "password": "admin-pass"},
+    )
+    assert response.status_code == 200, response.text
+    return str(response.json()["csrf_token"])
+
+
+async def login_user(client: httpx.AsyncClient, tenant_key: str, user_id: str) -> str:
+    response = await client.post(
+        "/api/auth/dev-login",
+        json={"tenant_key": tenant_key, "user_id": user_id},
+    )
+    assert response.status_code == 200, response.text
+    return str(response.json()["csrf_token"])
+
+
+def auth_headers(csrf: str) -> dict[str, str]:
+    return {"X-CSRF-Token": csrf}
+
+
+@pytest.mark.asyncio
+async def test_admin_web_full_flow(tmp_path) -> None:
+    factory = session_factory(tmp_path / "admin.db")
+    app = create_app(settings(), admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as platform_client:
+        csrf = await login_platform(platform_client)
+        created = await platform_client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={
+                "name": "半糖-X",
+                "tenant_key": "tenant-1",
+                "director_name": "张三",
+            },
+        )
+        assert created.status_code == 200, created.text
+        director_id = created.json()["director"]["user_id"]
+        director_bind = await platform_client.post(
+            "/api/platform/tenants/tenant-1/director/bind-link",
+            headers=auth_headers(csrf),
+        )
+        assert director_bind.status_code == 200
+        assert director_bind.json()["url"].startswith("https://admin.example/api/auth/feishu/authorize?bind_token=")
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director_client:
+        csrf = await login_user(director_client, "tenant-1", director_id)
+
+        me = await director_client.get("/api/auth/me")
+        assert me.status_code == 200
+        assert me.json()["role"] == "director"
+        assert me.json()["tenant_name"] == "半糖-X"
+
+        # CSRF is required for mutating requests.
+        missing_csrf = await director_client.post(
+            "/api/admin/users", json={"name": "李四"},
+        )
+        assert missing_csrf.status_code == 403
+
+        user_response = await director_client.post(
+            "/api/admin/users",
+            headers=auth_headers(csrf),
+            json={"name": "李四", "feishu_open_id": "ou-lisi"},
+        )
+        assert user_response.status_code == 200, user_response.text
+        operator = user_response.json()
+        assert operator["role"] == "operator"
+        assert operator["feishu_open_id"] == "ou-lisi"
+        assert operator["manager_id"] == director_id
+
+        bind_link = await director_client.post(
+            f"/api/admin/users/{operator['user_id']}/bind-link",
+            headers=auth_headers(csrf),
+        )
+        assert bind_link.status_code == 200, bind_link.text
+        assert bind_link.json()["url"].startswith("https://admin.example/api/auth/feishu/authorize?bind_token=")
+
+        team_response = await director_client.post(
+            "/api/admin/teams",
+            headers=auth_headers(csrf),
+            json={
+                "name": "团1",
+                "owner_operator_id": operator["user_id"],
+                "aliases": ["258-X", "半糖-X"],
+            },
+        )
+        assert team_response.status_code == 200, team_response.text
+        team = team_response.json()
+        assert team["owner_operator_id"] == operator["user_id"]
+
+        anchor_response = await director_client.post(
+            "/api/admin/anchors",
+            headers=auth_headers(csrf),
+            json={"stage_name": "沉星", "real_name": "苏星", "aliases": ["苏星（沉星）"]},
+        )
+        assert anchor_response.status_code == 200, anchor_response.text
+        anchor = anchor_response.json()
+
+        add_anchor = await director_client.post(
+            f"/api/admin/teams/{team['team_id']}/anchor",
+            headers=auth_headers(csrf),
+            json={
+                "anchor_id": anchor["anchor_id"],
+                "first_live_date": "2026-11-02",
+                "joined_at": "2026-11-02",
+            },
+        )
+        assert add_anchor.status_code == 200, add_anchor.text
+        assert add_anchor.json()["anchors"][0]["first_live_date"] == "2026-11-02"
+
+        grant_response = await director_client.post(
+            f"/api/admin/users/{operator['user_id']}/permissions",
+            headers=auth_headers(csrf),
+            json={
+                "dataset": "fans",
+                "actions": ["read", "analyze"],
+                "team_scope_mode": "teams",
+                "team_ids": [team["team_id"]],
+            },
+        )
+        assert grant_response.status_code == 200, grant_response.text
+        grant_id = grant_response.json()["grant_id"]
+
+        permissions = await director_client.get(
+            f"/api/admin/users/{operator['user_id']}/permissions"
+        )
+        assert permissions.status_code == 200
+        data = permissions.json()
+        assert data["director"] is False
+        assert data["grants"][0]["dataset"] == "fans"
+        assert data["defaults"]["anchors"] == ["read", "confirm"]
+
+        with factory() as session:
+            from feishu_ops.persistence.repositories import OperatorPermissionRepository
+
+            repo = OperatorPermissionRepository(session)
+            assert repo.authorize("tenant-1", "ou-lisi", "artifact", "analyze", team["team_id"])
+            assert repo.authorize("tenant-1", "ou-lisi", "screenshots", "write", team["team_id"])
+
+        # Pending anchor mapping: rows with anchor_id NULL can be confirmed by the director.
+        with factory() as session:
+            session.add(
+                AnchorPerformanceDailyModel(
+                    tenant_key="tenant-1",
+                    team_id=team["team_id"],
+                    biz_date=date(2026, 11, 2),
+                    anchor_id=None,
+                    anchor_raw_name="苏星（沉星）",
+                    is_main_account=False,
+                    live_hours=7,
+                    wave=77091,
+                )
+            )
+            session.commit()
+
+        pending = await director_client.get("/api/admin/anchor-mappings/pending")
+        assert pending.status_code == 200, pending.text
+        assert pending.json()[0]["anchor_raw_name"] == "苏星（沉星）"
+
+        confirm = await director_client.post(
+            "/api/admin/anchor-mappings/confirm",
+            headers=auth_headers(csrf),
+            json={
+                "team_id": team["team_id"],
+                "anchor_raw_name": "苏星（沉星）",
+                "anchor_id": anchor["anchor_id"],
+            },
+        )
+        assert confirm.status_code == 200, confirm.text
+        assert confirm.json()["matched"] == 1
+
+        audit = await director_client.get("/api/admin/audit-logs")
+        assert audit.status_code == 200
+        actions = [item["action"] for item in audit.json()]
+        assert "manage" in actions
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as operator_client:
+        csrf = await login_user(operator_client, "tenant-1", operator["user_id"])
+        teams = await operator_client.get("/api/admin/teams")
+        assert teams.status_code == 200, teams.text
+        assert [t["team_id"] for t in teams.json()] == [team["team_id"]]
+
+        # Operator cannot create anchors (director-only management).
+        denied = await operator_client.post(
+            "/api/admin/anchors",
+            headers=auth_headers(csrf),
+            json={"stage_name": "无权"},
+        )
+        assert denied.status_code == 403
+
+        # Operator can confirm mapping for their own team because anchors:confirm is a default.
+        pending = await operator_client.get("/api/admin/anchor-mappings/pending")
+        assert pending.status_code == 200
+
+    with factory() as session:
+        team_row = session.get(PiTeamModel, ("tenant-1", team["team_id"]))
+        assert team_row is not None
+        assert team_row.aliases == ["258-X", "半糖-X"]
+        anchor_row = session.get(AnchorModel, ("tenant-1", anchor["anchor_id"]))
+        assert anchor_row is not None
+        assert "苏星（沉星）" in anchor_row.aliases
+        mapping_rows = session.scalars(select(AnchorPerformanceDailyModel)).all()
+        assert mapping_rows[0].anchor_id == anchor["anchor_id"]
+        links = session.scalars(select(TeamAnchorModel)).all()
+        assert len(links) == 1
+        users = session.scalars(select(UserModel)).all()
+        assert len(users) == 2
+        audits = session.scalars(select(AuditLogModel)).all()
+        assert audits
+        # Unused import guard for grant id reference in state checks.
+        assert grant_id
+
+
+@pytest.mark.asyncio
+async def test_admin_web_ui_and_owner_transfer(tmp_path) -> None:
+    factory = session_factory(tmp_path / "admin.db")
+    app = create_app(settings(), admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        page = await client.get("/admin/")
+        assert page.status_code == 200
+        assert "飞书运营后台" in page.text
+        script = await client.get("/admin/static/admin.js")
+        assert script.status_code == 200
+        assert "renderLogin" in script.text
+
+        csrf = await login_platform(client)
+        created = await client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={"name": "公司A", "tenant_key": "tenant-a", "director_name": "总监A"},
+        )
+        assert created.status_code == 200
+        director_id = created.json()["director"]["user_id"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-a", director_id)
+        op1 = (await director.post(
+            "/api/admin/users", headers=auth_headers(csrf), json={"name": "运营1"},
+        )).json()
+        op2 = (await director.post(
+            "/api/admin/users", headers=auth_headers(csrf), json={"name": "运营2"},
+        )).json()
+        team = (await director.post(
+            "/api/admin/teams",
+            headers=auth_headers(csrf),
+            json={"name": "团A", "owner_operator_id": op1["user_id"]},
+        )).json()
+
+        blocked = await director.patch(
+            f"/api/admin/users/{op1['user_id']}",
+            headers=auth_headers(csrf),
+            json={"status": "disabled"},
+        )
+        assert blocked.status_code == 400
+        assert "转交" in blocked.json()["detail"]
+
+        transferred = await director.patch(
+            f"/api/admin/teams/{team['team_id']}",
+            headers=auth_headers(csrf),
+            json={"owner_operator_id": op2["user_id"]},
+        )
+        assert transferred.status_code == 200
+        assert transferred.json()["owner_operator_id"] == op2["user_id"]
+
+        disabled = await director.patch(
+            f"/api/admin/users/{op1['user_id']}",
+            headers=auth_headers(csrf),
+            json={"status": "disabled"},
+        )
+        assert disabled.status_code == 200
+        assert disabled.json()["status"] == "disabled"
+
+        # Duplicate Feishu binding is rejected.
+        first = await director.patch(
+            f"/api/admin/users/{op1['user_id']}",
+            headers=auth_headers(csrf),
+            json={"feishu_open_id": "ou-same"},
+        )
+        assert first.status_code == 200
+        second = await director.patch(
+            f"/api/admin/users/{op2['user_id']}",
+            headers=auth_headers(csrf),
+            json={"feishu_open_id": "ou-same"},
+        )
+        assert second.status_code == 409
+
+
+def test_feishu_auto_provision_and_name_binding(tmp_path) -> None:
+    from feishu_ops.admin import service
+
+    factory = session_factory(tmp_path / "auto.db")
+    with factory() as session:
+        user, tenant, created = service.provision_or_login_by_feishu(
+            session,
+            tenant_key="tenant-auto",
+            open_id="ou-director-auto",
+            display_name="王总",
+            company_name="自动创建公司",
+        )
+        assert created is True
+        assert tenant.name == "自动创建公司"
+        assert user.role == "director"
+        assert user.feishu_open_id == "ou-director-auto"
+
+        again, _, created_again = service.provision_or_login_by_feishu(
+            session,
+            tenant_key="tenant-auto",
+            open_id="ou-director-auto",
+            display_name="王总",
+        )
+        assert created_again is False
+        assert again.user_id == user.user_id
+
+        operator = UserModel(
+            tenant_key="tenant-auto",
+            user_id="usr-operator-auto",
+            name="小李",
+            role="operator",
+            manager_id=user.user_id,
+            status="active",
+        )
+        session.add(operator)
+        session.commit()
+
+        bound, _, bound_created = service.provision_or_login_by_feishu(
+            session,
+            tenant_key="tenant-auto",
+            open_id="ou-operator-auto",
+            display_name="小李",
+        )
+        assert bound_created is True
+        assert bound is not None
+        assert bound.user_id == operator.user_id
+        assert bound.feishu_open_id == "ou-operator-auto"
+
+        unknown, _, unknown_created = service.provision_or_login_by_feishu(
+            session,
+            tenant_key="tenant-auto",
+            open_id="ou-unknown",
+            display_name="陌生人",
+        )
+        assert unknown is None
+        assert unknown_created is False
+
+
+@pytest.mark.asyncio
+async def test_anchor_role_and_delete_user(tmp_path) -> None:
+    factory = session_factory(tmp_path / "anchor-role.db")
+    app = create_app(settings(), admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        csrf = await login_platform(client)
+        created = await client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={"name": "公司B", "tenant_key": "tenant-b", "director_name": "总监B"},
+        )
+        assert created.status_code == 200
+        director_id = created.json()["director"]["user_id"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-b", director_id)
+        anchor_user = await director.post(
+            "/api/admin/users",
+            headers=auth_headers(csrf),
+            json={"name": "主播A", "role": "anchor"},
+        )
+        assert anchor_user.status_code == 200, anchor_user.text
+        anchor_body = anchor_user.json()
+        assert anchor_body["role"] == "anchor"
+        assert anchor_body["manager_id"] is None
+
+        denied_grant = await director.post(
+            f"/api/admin/users/{anchor_body['user_id']}/permissions",
+            headers=auth_headers(csrf),
+            json={"dataset": "fans", "actions": ["read"], "team_scope_mode": "owned"},
+        )
+        assert denied_grant.status_code == 400
+
+        operator = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "运营A"},
+            )
+        ).json()
+        team = (
+            await director.post(
+                "/api/admin/teams",
+                headers=auth_headers(csrf),
+                json={"name": "团B", "owner_operator_id": operator["user_id"]},
+            )
+        ).json()
+        blocked = await director.delete(
+            f"/api/admin/users/{operator['user_id']}",
+            headers=auth_headers(csrf),
+        )
+        assert blocked.status_code == 400
+        assert "负责人" in blocked.json()["detail"]
+
+        deleted = await director.delete(
+            f"/api/admin/users/{anchor_body['user_id']}",
+            headers=auth_headers(csrf),
+        )
+        assert deleted.status_code == 200
+        assert deleted.json()["deleted"] is True
+        remaining = await director.get("/api/admin/users")
+        assert anchor_body["user_id"] not in [u["user_id"] for u in remaining.json()]
+
+        # Team ownership transfer allows deleting the old operator.
+        other = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "运营B"},
+            )
+        ).json()
+        transferred = await director.patch(
+            f"/api/admin/teams/{team['team_id']}",
+            headers=auth_headers(csrf),
+            json={"owner_operator_id": other["user_id"]},
+        )
+        assert transferred.status_code == 200
+        deleted_operator = await director.delete(
+            f"/api/admin/users/{operator['user_id']}",
+            headers=auth_headers(csrf),
+        )
+        assert deleted_operator.status_code == 200
+
+        # Cannot delete self (director cannot be deleted via this endpoint either).
+        self_delete = await director.delete(
+            f"/api/admin/users/{director_id}",
+            headers=auth_headers(csrf),
+        )
+        assert self_delete.status_code == 400

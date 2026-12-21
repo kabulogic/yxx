@@ -15,3 +15,6 @@ pi-agent-service/node_modules/
 .pi-agent-core-readme.txt
 .pi-ai-readme.txt
 .tmp-pi/
+
+# TLS certificates generated on the deployment host
+deploy/certs/

@@ -9,16 +9,17 @@ from sqlalchemy.orm import Session
 from feishu_ops.domain.enums import BatchStatus
 from feishu_ops.domain.models import AssetRecord, Batch
 from feishu_ops.persistence.models import (
-    AlertModel,
     AgentRunModel,
-    AssetModel,
+    AlertModel,
     ArtifactModel,
+    AssetModel,
     BatchModel,
     DailySubmissionModel,
     MessageEventModel,
     OperatorPermissionModel,
     SkillRunModel,
     ToolCallModel,
+    UserModel,
 )
 
 
@@ -99,7 +100,43 @@ class OperatorPermissionRepository:
             if scope and "*" not in scope and team_id not in scope:
                 continue
             return True
-        return False
+        return self._authorize_admin_grant(
+            tenant_key, operator_id, dataset, action, team_id,
+        )
+
+    def _authorize_admin_grant(
+        self,
+        tenant_key: str,
+        operator_id: str,
+        dataset: str,
+        action: str,
+        team_id: str | None,
+    ) -> bool:
+        """Bridge admin-web users and grants into the existing Feishu tool checks."""
+        from feishu_ops.admin.service import can as admin_can
+
+        user = self.session.scalars(
+            select(UserModel).where(
+                UserModel.tenant_key == tenant_key,
+                UserModel.feishu_open_id == operator_id,
+                UserModel.status == "active",
+            )
+        ).first()
+        if user is None:
+            return False
+        dataset_map = {
+            "artifact": "traffic",
+            "screenshots": "traffic",
+            "submission": "team_profile",
+        }
+        action_map = {"write": "upload", "send": "confirm"}
+        return admin_can(
+            self.session,
+            user,
+            dataset_map.get(dataset, dataset),
+            action_map.get(action, action),
+            team_id,
+        )
 
 
 class AgentRunRepository:

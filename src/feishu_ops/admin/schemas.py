@@ -1,0 +1,120 @@
+from datetime import date
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class PlatformLoginRequest(StrictModel):
+    username: str
+    password: str
+
+
+class DevLoginRequest(StrictModel):
+    tenant_key: str
+    user_id: str
+
+
+class TenantCreateRequest(StrictModel):
+    name: str = Field(min_length=1, max_length=256)
+    tenant_key: str = Field(min_length=1, max_length=64)
+    director_name: str = Field(min_length=1, max_length=128)
+    director_open_id: str | None = Field(default=None, max_length=128)
+
+
+class DirectorCreateRequest(StrictModel):
+    name: str = Field(min_length=1, max_length=128)
+    feishu_open_id: str | None = Field(default=None, max_length=128)
+
+
+class UserCreateRequest(StrictModel):
+    name: str = Field(min_length=1, max_length=128)
+    role: str = Field(default="operator", max_length=16)
+    manager_id: str | None = Field(default=None, max_length=64)
+    feishu_open_id: str | None = Field(default=None, max_length=128)
+
+
+class UserUpdateRequest(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    manager_id: str | None = Field(default=None, max_length=64)
+    status: str | None = Field(default=None, max_length=16)
+    feishu_open_id: str | None = Field(default=None, max_length=128)
+
+
+class TeamCreateRequest(StrictModel):
+    name: str = Field(min_length=1, max_length=128)
+    owner_operator_id: str = Field(min_length=1, max_length=64)
+    aliases: list[str] = Field(default_factory=list)
+    guarantee_sound_waves: int | None = None
+    reminder_chat_id: str | None = Field(default=None, max_length=128)
+    active: bool = True
+
+
+class TeamUpdateRequest(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    owner_operator_id: str | None = Field(default=None, min_length=1, max_length=64)
+    aliases: list[str] | None = None
+    guarantee_sound_waves: int | None = None
+    reminder_chat_id: str | None = Field(default=None, max_length=128)
+    active: bool | None = None
+
+
+class AnchorCreateRequest(StrictModel):
+    stage_name: str = Field(min_length=1, max_length=128)
+    real_name: str | None = Field(default=None, max_length=128)
+    aliases: list[str] = Field(default_factory=list)
+    status: str = Field(default="active", max_length=16)
+
+
+class AnchorUpdateRequest(StrictModel):
+    stage_name: str | None = Field(default=None, min_length=1, max_length=128)
+    real_name: str | None = Field(default=None, max_length=128)
+    aliases: list[str] | None = None
+    status: str | None = Field(default=None, max_length=16)
+
+
+class TeamAnchorCreateRequest(StrictModel):
+    anchor_id: str = Field(min_length=1, max_length=64)
+    first_live_date: date | None = None
+    joined_at: date | None = None
+    is_active: bool = True
+
+
+class TeamAnchorUpdateRequest(StrictModel):
+    first_live_date: date | None = None
+    joined_at: date | None = None
+    left_at: date | None = None
+    is_active: bool | None = None
+
+
+class GrantCreateRequest(StrictModel):
+    dataset: str = Field(min_length=1, max_length=32)
+    actions: list[str] = Field(default_factory=list)
+    team_scope_mode: str = Field(default="owned", max_length=16)
+    team_ids: list[str] = Field(default_factory=list)
+
+
+class GrantUpdateRequest(StrictModel):
+    actions: list[str] | None = None
+    team_scope_mode: str | None = Field(default=None, max_length=16)
+    team_ids: list[str] | None = None
+    active: bool | None = None
+
+
+class AnchorMappingConfirmRequest(StrictModel):
+    team_id: str = Field(min_length=1, max_length=64)
+    anchor_raw_name: str = Field(min_length=1, max_length=128)
+    anchor_id: str = Field(min_length=1, max_length=64)
+
+
+class AnchorMappingNewRequest(StrictModel):
+    team_id: str = Field(min_length=1, max_length=64)
+    anchor_raw_name: str = Field(min_length=1, max_length=128)
+    stage_name: str = Field(min_length=1, max_length=128)
+    real_name: str | None = Field(default=None, max_length=128)
+
+
+class BindChatRequest(StrictModel):
+    chat_id: str = Field(min_length=1, max_length=128)
