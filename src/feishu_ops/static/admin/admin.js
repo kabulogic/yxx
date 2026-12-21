@@ -261,7 +261,7 @@ async function renderShell() {
         <div class="brand">飞书运营后台</div>
         <div class="topbar-right">
           <span>公司：<strong>${esc(state.me.tenant_name || state.me.tenant_key)}</strong></span>
-          <span>${esc(state.me.name)}（${state.me.role === 'director' ? '总监' : state.me.role === 'anchor' ? '主播' : '运营'}）</span>
+          <span>${esc(state.me.name)}（${state.me.role === 'director' ? '总监' : '运营'}）</span>
           <button class="btn btn-small" id="logout-btn">退出</button>
         </div>
       </div>
@@ -272,11 +272,6 @@ async function renderShell() {
     </div>`;
   document.getElementById('logout-btn').addEventListener('click', logout);
   const sidebar = document.getElementById('sidebar');
-  if (state.me.role === 'anchor') {
-    sidebar.innerHTML = '';
-    document.getElementById('main').innerHTML = `<div class="card"><h3>主播账号</h3><p class="muted">当前账号为「主播」角色，仅用于飞书身份关联，没有后台管理权限。如需管理后台，请联系总监。</p></div>`;
-    return;
-  }
   sidebar.innerHTML = navItems().map(([key, label]) => `<button class="nav-item${state.view === key ? ' active' : ''}" data-view="${key}">${esc(label)}</button>`).join('');
   sidebar.querySelectorAll('.nav-item').forEach((btn) => btn.addEventListener('click', () => {
     state.view = btn.dataset.view;
@@ -337,10 +332,8 @@ async function renderDashboard(main) {
 function userFormHtml(user, directors, isEdit) {
   return `
     ${formField('姓名', `<input id="user-name" type="text" value="${esc(user ? user.name : '')}" />`, true)}
-    ${isEdit
-      ? formField('角色', `<input type="text" value="${user.role === 'director' ? '总监' : user.role === 'anchor' ? '主播' : '运营'}" disabled />`)
-      : formField('角色', `<select id="user-role"><option value="operator">运营</option><option value="anchor">主播</option></select>`, true)}
-    ${(!isEdit || user.role !== 'anchor') ? formField('所属总监', `<select id="user-manager">${options(directors.map((d) => ({ value: d.user_id, label: d.name })), user ? user.manager_id : (directors[0] && directors[0].user_id))}</select>`, false, '运营必须归属一位总监；主播不需要') : ''}
+    ${formField('角色', `<input type="text" value="${isEdit ? (user.role === 'director' ? '总监' : '运营') : '运营'}" disabled />`)}
+    ${formField('所属总监', `<select id="user-manager">${options(directors.map((d) => ({ value: d.user_id, label: d.name })), user ? user.manager_id : (directors[0] && directors[0].user_id))}</select>`, false, '运营必须归属一位总监')}
     ${isEdit ? formField('状态', `<select id="user-status"><option value="active"${user.status === 'active' ? ' selected' : ''}>启用</option><option value="disabled"${user.status === 'disabled' ? ' selected' : ''}>停用</option></select>`) : ''}
     ${formField('飞书账号', `<div style="display:flex;gap:8px"><input id="user-openid" type="text" value="${esc(user ? user.feishu_open_id || '' : '')}" placeholder="可从飞书通讯录选择" /><button type="button" class="btn" id="pick-feishu-btn">从飞书选择</button></div>`, false, '从飞书通讯录选择后会自动填入姓名和 open_id')}
   `;
@@ -402,7 +395,7 @@ async function renderUsers(main) {
         const manager = users.find((x) => x.user_id === u.manager_id);
         return `<tr>
           <td>${esc(u.name)}</td>
-          <td><span class="tag ${u.role === 'director' ? 'tag-blue' : u.role === 'anchor' ? 'tag-orange' : ''}">${u.role === 'director' ? '总监' : u.role === 'anchor' ? '主播' : '运营'}</span></td>
+          <td><span class="tag ${u.role === 'director' ? 'tag-blue' : ''}">${u.role === 'director' ? '总监' : '运营'}</span></td>
           <td>${esc(manager ? manager.name : (u.role === 'director' ? '—' : '未设置'))}</td>
           <td>${u.managed_teams.length ? u.managed_teams.map((t) => `<span class="chip">${esc(t.name)}</span>`).join(' ') : '<span class="muted">—</span>'}</td>
           <td>${u.feishu_bound ? `<span class="mono">${esc((u.feishu_open_id || '').slice(0, 8))}***</span>` : '<span class="tag tag-orange">未绑定</span>'}</td>
@@ -427,15 +420,11 @@ async function renderUsers(main) {
     if (pickBtn) pickBtn.addEventListener('click', () => openFeishuPicker(mask));
     mask.querySelector('#user-form').addEventListener('submit', async (event) => {
       event.preventDefault();
-      const roleSelect = mask.querySelector('#user-role');
-      const role = roleSelect ? roleSelect.value : user.role;
-      const managerSelect = mask.querySelector('#user-manager');
       const payload = {
         name: mask.querySelector('#user-name').value.trim(),
+        manager_id: mask.querySelector('#user-manager').value || null,
         feishu_open_id: mask.querySelector('#user-openid').value.trim() || null,
       };
-      if (!user) payload.role = role;
-      if (role === 'operator' && managerSelect) payload.manager_id = managerSelect.value || null;
       try {
         if (user) {
           payload.status = mask.querySelector('#user-status').value;

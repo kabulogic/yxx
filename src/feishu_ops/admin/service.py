@@ -38,7 +38,7 @@ from feishu_ops.persistence.models import (
     UserModel,
 )
 
-ROLES = frozenset({"director", "operator", "anchor"})
+ROLES = frozenset({"director", "operator"})
 USER_STATUSES = frozenset({"active", "disabled"})
 ANCHOR_STATUSES = frozenset({"active", "inactive", "left"})
 TEAM_SCOPE_MODES = frozenset({"all", "owned", "teams"})
@@ -193,8 +193,6 @@ def can(
         return False
     if user.role == "director":
         return True
-    if user.role != "operator":
-        return False
     default_actions = DEFAULT_OPERATOR_PERMISSIONS.get(dataset, ())
     if action in default_actions and _is_team_owner(session, user, team_id):
         return True
@@ -225,8 +223,6 @@ def accessible_team_ids(session: Session, user: UserModel) -> list[str]:
         return []
     if user.role == "director":
         return all_ids
-    if user.role != "operator":
-        return []
     accessible = {team.team_id for team in teams if team.owner_operator_id == user.user_id}
     grants = session.scalars(
         select(PermissionGrantModel).where(
@@ -537,34 +533,32 @@ def create_user(
 ) -> dict[str, Any]:
     _tenant_or_404(session, tenant_key)
     if payload.role not in ROLES:
-        _fail(400, "角色只能是 operator 或 anchor")
+        _fail(400, "角色只能是 director 或 operator")
     if payload.role == "director":
         _fail(403, "总监仅平台管理员可创建")
     if payload.feishu_open_id and _open_id_in_use(session, tenant_key, payload.feishu_open_id):
         _fail(409, "飞书账号已绑定其他用户")
-    manager_id: str | None = None
-    if payload.role == "operator":
-        manager_id = payload.manager_id
-        if manager_id is None:
-            director = session.scalars(
-                select(UserModel).where(
-                    UserModel.tenant_key == tenant_key,
-                    UserModel.role == "director",
-                    UserModel.status == "active",
-                )
-            ).first()
-            if director is None:
-                _fail(400, "公司尚未配置总监")
-            manager_id = director.user_id
-        manager = _user_or_404(session, tenant_key, manager_id)
-        if manager.role != "director" or manager.status != "active":
-            _fail(400, "所属总监必须是本公司的在职总监")
+    manager_id = payload.manager_id
+    if manager_id is None:
+        director = session.scalars(
+            select(UserModel).where(
+                UserModel.tenant_key == tenant_key,
+                UserModel.role == "director",
+                UserModel.status == "active",
+            )
+        ).first()
+        if director is None:
+            _fail(400, "公司尚未配置总监")
+        manager_id = director.user_id
+    manager = _user_or_404(session, tenant_key, manager_id)
+    if manager.role != "director" or manager.status != "active":
+        _fail(400, "所属总监必须是本公司的在职总监")
     user = UserModel(
         tenant_key=tenant_key,
         user_id=new_id("usr"),
         feishu_open_id=payload.feishu_open_id or None,
         name=payload.name.strip(),
-        role=payload.role,
+        role="operator",
         manager_id=manager_id,
         status="active",
     )
@@ -577,7 +571,7 @@ def create_user(
         dataset="config",
         resource_type="user",
         resource_id=user.user_id,
-        detail={"created": {"name": user.name, "role": user.role, "manager_id": manager_id}},
+        detail={"created": {"name": user.name, "role": "operator", "manager_id": manager_id}},
     )
     session.commit()
     teams = session.scalars(
@@ -1432,15 +1426,6 @@ def effective_permissions(session: Session, user: UserModel) -> dict[str, Any]:
             "defaults": {},
             "grants": [],
             "team_scope_default": "all",
-        }
-    if user.role != "operator":
-        return {
-            "user_id": user.user_id,
-            "role": user.role,
-            "director": False,
-            "defaults": {},
-            "grants": [],
-            "team_scope_default": "none",
         }
     return {
         "user_id": user.user_id,

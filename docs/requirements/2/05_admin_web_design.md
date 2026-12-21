@@ -645,8 +645,7 @@
 - 权限桥接：后台创建的运营可通过 `users.feishu_open_id` 被飞书机器人识别；现有工具授权会按映射（`artifact`/`screenshots` → `traffic`、`submission` → `team_profile`、`write` → `upload`、`send` → `confirm`）回退查询后台默认权限与 `permission_grants`。
 - 测试：`tests/integration/test_admin_web.py` 覆盖平台初始化、用户/团队/主播、飞书绑定链接、权限授权、主播映射、负责人转交、停用校验、重复 open_id 校验和后台静态页面访问。
 
-### 11.1 用户角色补充（实现）
+### 11.1 用户删除与角色说明（实现）
 
-- 用户管理支持三种角色：`director`（总监）、`operator`（运营）、`anchor`（主播）。
-- `anchor` 仅用于飞书身份关联：不能作为团队负责人、不能配置权限、登录后台只显示说明页；如需后台能力应改为运营或由总监处理。
+- 用户管理角色保持为 `director`（总监）、`operator`（运营）；主播在【主播管理】中单独维护主播档案，不在用户管理中作为登录角色。
 - 用户管理支持删除用户（`DELETE /api/admin/users/{user_id}`）：不能删除自己或总监；仍负责团队（任意团队 `owner_operator_id`）的运营需先转交负责人；删除时同时清理该用户的 `permission_grants`，审计日志保留。

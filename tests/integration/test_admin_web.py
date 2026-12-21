@@ -389,8 +389,8 @@ def test_feishu_auto_provision_and_name_binding(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_anchor_role_and_delete_user(tmp_path) -> None:
-    factory = session_factory(tmp_path / "anchor-role.db")
+async def test_delete_user(tmp_path) -> None:
+    factory = session_factory(tmp_path / "delete-user.db")
     app = create_app(settings(), admin_session_factory=factory)
     transport = httpx.ASGITransport(app=app)
 
@@ -406,23 +406,6 @@ async def test_anchor_role_and_delete_user(tmp_path) -> None:
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
         csrf = await login_user(director, "tenant-b", director_id)
-        anchor_user = await director.post(
-            "/api/admin/users",
-            headers=auth_headers(csrf),
-            json={"name": "主播A", "role": "anchor"},
-        )
-        assert anchor_user.status_code == 200, anchor_user.text
-        anchor_body = anchor_user.json()
-        assert anchor_body["role"] == "anchor"
-        assert anchor_body["manager_id"] is None
-
-        denied_grant = await director.post(
-            f"/api/admin/users/{anchor_body['user_id']}/permissions",
-            headers=auth_headers(csrf),
-            json={"dataset": "fans", "actions": ["read"], "team_scope_mode": "owned"},
-        )
-        assert denied_grant.status_code == 400
-
         operator = (
             await director.post(
                 "/api/admin/users",
@@ -444,16 +427,6 @@ async def test_anchor_role_and_delete_user(tmp_path) -> None:
         assert blocked.status_code == 400
         assert "负责人" in blocked.json()["detail"]
 
-        deleted = await director.delete(
-            f"/api/admin/users/{anchor_body['user_id']}",
-            headers=auth_headers(csrf),
-        )
-        assert deleted.status_code == 200
-        assert deleted.json()["deleted"] is True
-        remaining = await director.get("/api/admin/users")
-        assert anchor_body["user_id"] not in [u["user_id"] for u in remaining.json()]
-
-        # Team ownership transfer allows deleting the old operator.
         other = (
             await director.post(
                 "/api/admin/users",
@@ -472,6 +445,9 @@ async def test_anchor_role_and_delete_user(tmp_path) -> None:
             headers=auth_headers(csrf),
         )
         assert deleted_operator.status_code == 200
+        assert deleted_operator.json()["deleted"] is True
+        remaining = await director.get("/api/admin/users")
+        assert operator["user_id"] not in [u["user_id"] for u in remaining.json()]
 
         # Cannot delete self (director cannot be deleted via this endpoint either).
         self_delete = await director.delete(
