@@ -534,31 +534,31 @@ def create_user(
     _tenant_or_404(session, tenant_key)
     if payload.role not in ROLES:
         _fail(400, "角色只能是 director 或 operator")
-    if payload.role == "director":
-        _fail(403, "总监仅平台管理员可创建")
     if payload.feishu_open_id and _open_id_in_use(session, tenant_key, payload.feishu_open_id):
         _fail(409, "飞书账号已绑定其他用户")
-    manager_id = payload.manager_id
-    if manager_id is None:
-        director = session.scalars(
-            select(UserModel).where(
-                UserModel.tenant_key == tenant_key,
-                UserModel.role == "director",
-                UserModel.status == "active",
-            )
-        ).first()
-        if director is None:
-            _fail(400, "公司尚未配置总监")
-        manager_id = director.user_id
-    manager = _user_or_404(session, tenant_key, manager_id)
-    if manager.role != "director" or manager.status != "active":
-        _fail(400, "所属总监必须是本公司的在职总监")
+    manager_id: str | None = None
+    if payload.role == "operator":
+        manager_id = payload.manager_id
+        if manager_id is None:
+            director = session.scalars(
+                select(UserModel).where(
+                    UserModel.tenant_key == tenant_key,
+                    UserModel.role == "director",
+                    UserModel.status == "active",
+                )
+            ).first()
+            if director is None:
+                _fail(400, "公司尚未配置总监")
+            manager_id = director.user_id
+        manager = _user_or_404(session, tenant_key, manager_id)
+        if manager.role != "director" or manager.status != "active":
+            _fail(400, "所属总监必须是本公司的在职总监")
     user = UserModel(
         tenant_key=tenant_key,
         user_id=new_id("usr"),
         feishu_open_id=payload.feishu_open_id or None,
         name=payload.name.strip(),
-        role="operator",
+        role=payload.role,
         manager_id=manager_id,
         status="active",
     )
@@ -571,7 +571,7 @@ def create_user(
         dataset="config",
         resource_type="user",
         resource_id=user.user_id,
-        detail={"created": {"name": user.name, "role": "operator", "manager_id": manager_id}},
+        detail={"created": {"name": user.name, "role": user.role, "manager_id": manager_id}},
     )
     session.commit()
     teams = session.scalars(
@@ -590,18 +590,58 @@ def update_user(
     actor: UserModel,
 ) -> dict[str, Any]:
     user = _user_or_404(session, tenant_key, user_id)
-    if user.role == "director" and "role" in fields_set:
-        _fail(403, "不能通过此接口修改角色")
     before: dict[str, Any] = {}
     if "name" in fields_set and payload.name is not None:
         if not payload.name.strip():
             _fail(400, "姓名不能为空")
         before["name"] = user.name
         user.name = payload.name.strip()
-    if "manager_id" in fields_set:
+    if "role" in fields_set and payload.role is not None:
+        new_role = payload.role
+        if new_role not in ROLES:
+            _fail(400, "角色只能是 director 或 operator")
+        if new_role != user.role:
+            if user.user_id == actor.user_id:
+                _fail(400, "不能修改自己的角色")
+            if new_role == "director":
+                owned = session.scalars(
+                    select(PiTeamModel).where(
+                        PiTeamModel.tenant_key == tenant_key,
+                        PiTeamModel.owner_operator_id == user.user_id,
+                    )
+                ).first()
+                if owned is not None:
+                    _fail(400, "该运营仍是团队负责人，请先转交负责人后再设为总监")
+                before["role"] = user.role
+                user.role = "director"
+                user.manager_id = None
+            else:
+                if user.role == "director" and user.status == "active":
+                    other_director = session.scalars(
+                        select(UserModel).where(
+                            UserModel.tenant_key == tenant_key,
+                            UserModel.role == "director",
+                            UserModel.status == "active",
+                            UserModel.user_id != user.user_id,
+                        )
+                    ).first()
+                    if other_director is None:
+                        _fail(400, "公司必须保留一个启用中的总监")
+                before["role"] = user.role
+                user.role = "operator"
+                manager = (
+                    session.get(UserModel, (tenant_key, user.manager_id))
+                    if user.manager_id
+                    else None
+                )
+                if manager is None or manager.role != "director" or manager.status != "active":
+                    user.manager_id = actor.user_id
+    if user.role == "director":
+        if "manager_id" in fields_set:
+            user.manager_id = None
+    elif "manager_id" in fields_set:
         if payload.manager_id is None:
-            if user.role == "operator":
-                _fail(400, "运营必须指定所属总监")
+            _fail(400, "运营必须指定所属总监")
         else:
             manager = _user_or_404(session, tenant_key, payload.manager_id)
             if manager.role != "director" or manager.status != "active":

@@ -455,3 +455,78 @@ async def test_delete_user(tmp_path) -> None:
             headers=auth_headers(csrf),
         )
         assert self_delete.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_director_can_change_user_role(tmp_path) -> None:
+    factory = session_factory(tmp_path / "role-change.db")
+    app = create_app(settings(), admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        csrf = await login_platform(client)
+        created = await client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={"name": "公司C", "tenant_key": "tenant-c", "director_name": "总监C"},
+        )
+        assert created.status_code == 200
+        director_id = created.json()["director"]["user_id"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-c", director_id)
+        operator = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "运营C"},
+            )
+        ).json()
+        promoted = await director.patch(
+            f"/api/admin/users/{operator['user_id']}",
+            headers=auth_headers(csrf),
+            json={"role": "director"},
+        )
+        assert promoted.status_code == 200, promoted.text
+        assert promoted.json()["role"] == "director"
+        assert promoted.json()["manager_id"] is None
+
+        # Director can create another director directly.
+        second = await director.post(
+            "/api/admin/users",
+            headers=auth_headers(csrf),
+            json={"name": "总监D", "role": "director"},
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["role"] == "director"
+        assert second.json()["manager_id"] is None
+
+        demoted = await director.patch(
+            f"/api/admin/users/{operator['user_id']}",
+            headers=auth_headers(csrf),
+            json={"role": "operator", "manager_id": director_id},
+        )
+        assert demoted.status_code == 200, demoted.text
+        assert demoted.json()["role"] == "operator"
+        assert demoted.json()["manager_id"] == director_id
+
+        # A team owner cannot be promoted to director until the team is transferred.
+        owner = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "运营E"},
+            )
+        ).json()
+        await director.post(
+            "/api/admin/teams",
+            headers=auth_headers(csrf),
+            json={"name": "团C", "owner_operator_id": owner["user_id"]},
+        )
+        blocked = await director.patch(
+            f"/api/admin/users/{owner['user_id']}",
+            headers=auth_headers(csrf),
+            json={"role": "director"},
+        )
+        assert blocked.status_code == 400
+        assert "负责人" in blocked.json()["detail"]

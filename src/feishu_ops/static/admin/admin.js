@@ -332,8 +332,8 @@ async function renderDashboard(main) {
 function userFormHtml(user, directors, isEdit) {
   return `
     ${formField('姓名', `<input id="user-name" type="text" value="${esc(user ? user.name : '')}" />`, true)}
-    ${formField('角色', `<input type="text" value="${isEdit ? (user.role === 'director' ? '总监' : '运营') : '运营'}" disabled />`)}
-    ${formField('所属总监', `<select id="user-manager">${options(directors.map((d) => ({ value: d.user_id, label: d.name })), user ? user.manager_id : (directors[0] && directors[0].user_id))}</select>`, false, '运营必须归属一位总监')}
+    ${formField('角色', `<select id="user-role"${isEdit && user.user_id === state.me.user_id ? ' disabled' : ''}><option value="operator"${!isEdit || user.role === 'operator' ? ' selected' : ''}>运营</option><option value="director"${isEdit && user.role === 'director' ? ' selected' : ''}>总监</option></select>`, true, isEdit && user.user_id === state.me.user_id ? '不能修改自己的角色' : '总监也可以指定其他人为总监')}
+    ${formField('所属总监', `<div id="user-manager-field"><select id="user-manager">${options(directors.map((d) => ({ value: d.user_id, label: d.name })), user ? user.manager_id : (directors[0] && directors[0].user_id))}</select></div>`, false, '运营必须归属一位总监；总监不需要')}
     ${isEdit ? formField('状态', `<select id="user-status"><option value="active"${user.status === 'active' ? ' selected' : ''}>启用</option><option value="disabled"${user.status === 'disabled' ? ' selected' : ''}>停用</option></select>`) : ''}
     ${formField('飞书账号', `<div style="display:flex;gap:8px"><input id="user-openid" type="text" value="${esc(user ? user.feishu_open_id || '' : '')}" placeholder="可从飞书通讯录选择" /><button type="button" class="btn" id="pick-feishu-btn">从飞书选择</button></div>`, false, '从飞书通讯录选择后会自动填入姓名和 open_id')}
   `;
@@ -418,17 +418,28 @@ async function renderUsers(main) {
     closeOn(mask, '[data-close]');
     const pickBtn = mask.querySelector('#pick-feishu-btn');
     if (pickBtn) pickBtn.addEventListener('click', () => openFeishuPicker(mask));
+    const roleSelectEl = mask.querySelector('#user-role');
+    const managerField = mask.querySelector('#user-manager-field');
+    const syncManagerVisibility = () => {
+      if (managerField) managerField.style.display = roleSelectEl && roleSelectEl.value === 'director' ? 'none' : '';
+    };
+    if (roleSelectEl) roleSelectEl.addEventListener('change', syncManagerVisibility);
+    syncManagerVisibility();
     mask.querySelector('#user-form').addEventListener('submit', async (event) => {
       event.preventDefault();
+      const role = roleSelectEl ? roleSelectEl.value : 'operator';
       const payload = {
         name: mask.querySelector('#user-name').value.trim(),
-        manager_id: mask.querySelector('#user-manager').value || null,
         feishu_open_id: mask.querySelector('#user-openid').value.trim() || null,
       };
+      if (roleSelectEl) payload.role = role;
+      if (role === 'operator') {
+        const managerSelect = mask.querySelector('#user-manager');
+        payload.manager_id = managerSelect ? managerSelect.value || null : null;
+      }
       try {
         if (user) {
           payload.status = mask.querySelector('#user-status').value;
-          if (user.role === 'director') delete payload.manager_id;
           await api(`/api/admin/users/${user.user_id}`, { method: 'PATCH', body: payload });
         } else {
           await api('/api/admin/users', { method: 'POST', body: payload });

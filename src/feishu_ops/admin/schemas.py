@@ -38,6 +38,7 @@ class UserCreateRequest(StrictModel):
 
 class UserUpdateRequest(StrictModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
+    role: str | None = Field(default=None, max_length=16)
     manager_id: str | None = Field(default=None, max_length=64)
     status: str | None = Field(default=None, max_length=16)
     feishu_open_id: str | None = Field(default=None, max_length=128)
