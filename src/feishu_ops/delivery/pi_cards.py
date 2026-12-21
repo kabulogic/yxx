@@ -32,14 +32,30 @@ def safe_label(value: object) -> str:
 
 
 def team_upload_form(operator_id: str) -> dict[str, Any]:
-    return _card(
-        "上传素材",
-        [
-            "请在本会话发送：**当前团队：团队名**",
-            "例如：`当前团队：星光团`",
-            "确认当前团队后，机器人会返回可上传的素材类型和上传方式。",
+    card = _card("上传素材", ["**团名**"])
+    card["body"]["elements"].append({
+        "tag": "form",
+        "name": "upload_team",
+        "elements": [
+            {
+                "tag": "input",
+                "name": "team_name",
+                "required": True,
+                "placeholder": {"tag": "plain_text", "content": "输入团队名称"},
+                "width": "fill",
+                "max_length": 128,
+            },
+            {
+                "tag": "button",
+                "name": "confirm_team",
+                "text": {"tag": "plain_text", "content": "确认团队"},
+                "type": "primary",
+                "action_type": "form_submit",
+                "value": {"action": CONFIRM_TEAM_ACTION, "owner_open_id": operator_id},
+            },
         ],
-    )
+    })
+    return card
 
 
 def team_upload_card(team: str, upload_groups: tuple[str, ...]) -> dict[str, Any]:

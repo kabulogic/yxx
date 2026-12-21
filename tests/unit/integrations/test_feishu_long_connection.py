@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from feishu_ops.config import Settings
-from feishu_ops.delivery.pi_cards import CONFIRM_TEAM_ACTION, team_upload_form
+from feishu_ops.delivery.pi_cards import team_upload_form
 from feishu_ops.integrations.feishu.long_connection import LongConnectionListener, event_to_envelope
 from feishu_ops.persistence.models import Base, PiConversationModel, PiTeamModel
 from feishu_ops.persistence.repositories import OperatorPermissionRepository
@@ -71,9 +71,8 @@ def test_upload_team_form_saves_scoped_team_and_updates_original_card() -> None:
         permissions.grant("tenant-1", "ou-1", "operator", "screenshots", ["write"], ["t1"])
 
     listener = LongConnectionListener(Settings(feishu_app_id="app-1"), sessions)
-    card_text = JSON.marshal(team_upload_form("ou-1"), indent=None)
-    assert "当前团队：团队名" in card_text
-    action = {"action": CONFIRM_TEAM_ACTION, "owner_open_id": "ou-1"}
+    fields = team_upload_form("ou-1")["body"]["elements"][-1]["elements"]
+    action = fields[1]["value"]
 
     def submit(actor: str, team: str) -> P2CardActionTrigger:
         return P2CardActionTrigger({
@@ -83,7 +82,7 @@ def test_upload_team_form_saves_scoped_team_and_updates_original_card() -> None:
             },
             "event": {
                 "operator": {"open_id": actor}, "context": {"open_chat_id": "oc-1"},
-                "action": {"value": action, "form_value": {"team_name": team}},
+                "action": {"value": action, "form_value": {fields[0]["name"]: team}},
             },
         })
 
