@@ -428,3 +428,215 @@ class ReviewDecisionModel(Base):
     notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class DailySessionListModel(Base):
+    __tablename__ = "daily_session_list"
+    __table_args__ = (
+        UniqueConstraint("tenant_key", "team_id", "start_time", name="uq_daily_session_list_start"),
+        Index("ix_daily_session_list_lookup", "tenant_key", "team_id", "biz_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_key: Mapped[str] = mapped_column(String(64))
+    team_id: Mapped[str] = mapped_column(String(64))
+    biz_date: Mapped[date] = mapped_column(Date)
+    room_title: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    start_time: Mapped[datetime] = mapped_column(DateTime)
+    end_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    duration_sec: Mapped[int] = mapped_column(default=0)
+    exposure_users: Mapped[int] = mapped_column(BigInteger, default=0)
+    exposure_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    enter_users: Mapped[int] = mapped_column(default=0)
+    enter_count: Mapped[int] = mapped_column(default=0)
+    gift_users: Mapped[int] = mapped_column(default=0)
+    gift_count: Mapped[int] = mapped_column(default=0)
+    avg_watch_sec: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
+    pk_count: Mapped[int] = mapped_column(default=0)
+    new_fans: Mapped[int] = mapped_column(default=0)
+    wave: Mapped[int] = mapped_column(BigInteger, default=0)
+    cover_click_rate: Mapped[float] = mapped_column(Numeric(8, 4), default=0)
+    client_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    acu: Mapped[int | None] = mapped_column(nullable=True)
+    comment_users: Mapped[int] = mapped_column(default=0)
+    like_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    source_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class SessionTrafficDetailModel(Base):
+    __tablename__ = "session_traffic_detail"
+    __table_args__ = (
+        UniqueConstraint("tenant_key", "team_id", "session_id", name="uq_session_traffic_detail"),
+        Index("ix_session_traffic_detail_date", "tenant_key", "team_id", "session_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_key: Mapped[str] = mapped_column(String(64))
+    team_id: Mapped[str] = mapped_column(String(64))
+    session_id: Mapped[str] = mapped_column(String(128))
+    session_date: Mapped[date] = mapped_column(Date)
+    room_title: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    session_pass_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    agent_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    start_time: Mapped[datetime] = mapped_column(DateTime)
+    end_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    duration_text: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    duration_sec: Mapped[int] = mapped_column(default=0)
+    wave_income: Mapped[int] = mapped_column(BigInteger, default=0)
+    gift_users: Mapped[int] = mapped_column(default=0)
+    gift_rate: Mapped[float | None] = mapped_column(Numeric(8, 4), nullable=True)
+    member_income: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
+    star_guard_income: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
+    exposure_users: Mapped[int] = mapped_column(BigInteger, default=0)
+    enter_users: Mapped[int] = mapped_column(default=0)
+    enter_rate: Mapped[float | None] = mapped_column(Numeric(8, 4), nullable=True)
+    avg_online_users: Mapped[int | None] = mapped_column(nullable=True)
+    peak_online_users: Mapped[int | None] = mapped_column(nullable=True)
+    avg_watch_minutes: Mapped[float | None] = mapped_column(Numeric(8, 2), nullable=True)
+    comment_users: Mapped[int] = mapped_column(default=0)
+    like_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    new_fans: Mapped[int] = mapped_column(default=0)
+    share_count: Mapped[int] = mapped_column(default=0)
+    join_fan_club_users: Mapped[int] = mapped_column(default=0)
+    compare_last_7_sessions: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    source_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    confidence: Mapped[float | None] = mapped_column(Numeric(4, 3), nullable=True)
+    confirmed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class FanIdentityMapModel(Base):
+    __tablename__ = "fan_identity_map"
+    __table_args__ = (
+        UniqueConstraint("tenant_key", "platform_user_id", name="uq_fan_identity_platform"),
+        Index("ix_fan_identity_nickname", "tenant_key", "nickname_hash"),
+    )
+
+    fan_uid: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_key: Mapped[str] = mapped_column(String(64))
+    platform_user_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    latest_nickname: Mapped[str] = mapped_column(String(256))
+    nickname_aliases: Mapped[list[str]] = mapped_column(JSON, default=list)
+    nickname_hash: Mapped[str] = mapped_column(String(128))
+    gender: Mapped[str] = mapped_column(String(16), default="unknown")
+    age: Mapped[int | None] = mapped_column(nullable=True)
+    region: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    is_fan: Mapped[bool] = mapped_column(default=False)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class FanIngestStagingModel(Base):
+    __tablename__ = "fan_ingest_staging"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_key", "team_id", "session_id", "source_tab", "rank_no", "nickname",
+            name="uq_fan_ingest_staging",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_key: Mapped[str] = mapped_column(String(64))
+    team_id: Mapped[str] = mapped_column(String(64))
+    artifact_id: Mapped[str] = mapped_column(String(64))
+    session_id: Mapped[str] = mapped_column(String(128))
+    session_date: Mapped[date] = mapped_column(Date)
+    source_tab: Mapped[str] = mapped_column(String(16))
+    rank_no: Mapped[int] = mapped_column(default=0)
+    raw_page_no: Mapped[int | None] = mapped_column(nullable=True)
+    user_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    nickname: Mapped[str] = mapped_column(String(256))
+    is_nickname_truncated: Mapped[bool] = mapped_column(default=False)
+    wealth_level: Mapped[int | None] = mapped_column(nullable=True)
+    is_level_hidden: Mapped[bool] = mapped_column(default=False)
+    contribution_value: Mapped[int] = mapped_column(BigInteger, default=0)
+    watch_minutes: Mapped[int] = mapped_column(default=0)
+    like_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    comment_count: Mapped[int | None] = mapped_column(nullable=True)
+    accompany_days_15d: Mapped[int] = mapped_column(default=0)
+    accompany_total_15d: Mapped[int] = mapped_column(default=0)
+    gender: Mapped[str] = mapped_column(String(16), default="unknown")
+    age: Mapped[int | None] = mapped_column(nullable=True)
+    region: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    is_fan: Mapped[bool] = mapped_column(default=False)
+    activity_tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    ocr_confidence: Mapped[float | None] = mapped_column(Numeric(4, 3), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="staged")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class _FanLogFields:
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_key: Mapped[str] = mapped_column(String(64))
+    team_id: Mapped[str] = mapped_column(String(64))
+    session_id: Mapped[str] = mapped_column(String(128))
+    session_date: Mapped[date] = mapped_column(Date)
+    artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_tab: Mapped[str] = mapped_column(String(16))
+    fan_uid: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    rank_no: Mapped[int] = mapped_column(default=0)
+    user_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    nickname: Mapped[str] = mapped_column(String(256))
+    is_nickname_truncated: Mapped[bool] = mapped_column(default=False)
+    wealth_level: Mapped[int | None] = mapped_column(nullable=True)
+    is_level_hidden: Mapped[bool] = mapped_column(default=False)
+    contribution_value: Mapped[int] = mapped_column(BigInteger, default=0)
+    watch_minutes: Mapped[int] = mapped_column(default=0)
+    like_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    comment_count: Mapped[int | None] = mapped_column(nullable=True)
+    accompany_days_15d: Mapped[int] = mapped_column(default=0)
+    accompany_total_15d: Mapped[int] = mapped_column(default=0)
+    gender: Mapped[str] = mapped_column(String(16), default="unknown")
+    age: Mapped[int | None] = mapped_column(nullable=True)
+    region: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    is_fan: Mapped[bool] = mapped_column(default=False)
+    activity_tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class FanLikeRewardLogModel(_FanLogFields, Base):
+    __tablename__ = "fan_like_reward_log"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_key", "team_id", "session_id", "rank_no", "nickname",
+            name="uq_fan_like_reward_log",
+        ),
+        Index("ix_fan_like_reward_lookup", "tenant_key", "team_id", "fan_uid", "session_date"),
+    )
+
+
+class FanFirstGiftLogModel(_FanLogFields, Base):
+    __tablename__ = "fan_first_gift_log"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_key", "team_id", "session_id", "rank_no", "nickname",
+            name="uq_fan_first_gift_log",
+        ),
+        Index("ix_fan_first_gift_lookup", "tenant_key", "team_id", "fan_uid", "session_date"),
+    )
+
+
+class PerformanceDailySummaryModel(Base):
+    __tablename__ = "performance_daily_summary"
+    __table_args__ = (
+        UniqueConstraint("tenant_key", "team_id", "biz_date", name="uq_performance_daily_summary"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_key: Mapped[str] = mapped_column(String(64))
+    team_id: Mapped[str] = mapped_column(String(64))
+    biz_date: Mapped[date] = mapped_column(Date)
+    live_hours: Mapped[float | None] = mapped_column(Numeric(6, 2), nullable=True)
+    total_wave: Mapped[int] = mapped_column(BigInteger, default=0)
+    main_account_wave: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    remark_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
+    guarantee_target_wave: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    risk_level: Mapped[str] = mapped_column(String(8), default="green")
+    source_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)

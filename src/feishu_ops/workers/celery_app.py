@@ -20,6 +20,10 @@ celery_app.conf.update(
             "task": "feishu_ops.check_pi_missing_submissions",
             "schedule": crontab(hour=20, minute=0),
         },
+        "pi-anchor-support-guard-at-9": {
+            "task": "feishu_ops.run_anchor_support_guard",
+            "schedule": crontab(hour=9, minute=0),
+        },
     },
 )
 

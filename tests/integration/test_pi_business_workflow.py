@@ -251,7 +251,7 @@ async def test_folder_archive_merges_screenshot_pages_and_replays_safely(tmp_pat
     await service.handle(upload)
     await service.handle(upload)
     assert [message[2]["header"]["title"]["content"] for message in feishu.messages] == [
-        "文件夹处理结果", "返场复送与潜力粉丝",
+        "文件夹处理结果", "返场复送与潜力粉丝", "单场粉丝留存复盘", "单场粉丝留存复盘",
     ]
     assert pi.skills == ["return-gift-potential-fans"]
     with sessions() as session:
@@ -260,7 +260,9 @@ async def test_folder_archive_merges_screenshot_pages_and_replays_safely(tmp_pat
         assert len(run.request_payload["archive_members"]) == 5
         assert session.scalar(select(DailySubmissionModel)).status == "valid"
         assert len(list(session.scalars(select(ArtifactModel)))) == 6
-        result = session.scalar(select(PiDeliveryModel)).payload["result"]
+        result = session.scalar(select(PiDeliveryModel).where(
+            PiDeliveryModel.kind == "return-gift-potential-fans",
+        )).payload["result"]
         assert [fan["name"] for fan in result["potential_fans"]] == ["小林", "小舟"]
 
     complete_archive = BytesIO()

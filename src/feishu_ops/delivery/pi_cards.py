@@ -90,6 +90,21 @@ def actions_for(skill: str, result: dict[str, Any]) -> list[str]:
         return ["follow_fans"] if result["return_gift_rate"] is not None else [
             "complete_history", "follow_fans",
         ]
+    if skill == "session_traffic_funnel":
+        return ["review_opening", "test_slot"] if result.get("history_days_available") else [
+            "complete_history", "review_opening",
+        ]
+    if skill == "session_fan_retention_ops":
+        return ["follow_fans"] if result.get("return_gift_rate") is not None else [
+            "complete_history", "follow_fans",
+        ]
+    if skill == "anchor_support_guard":
+        actions = ["review_schedule"]
+        if result.get("pending_approvals"):
+            actions.append("review_guarantee")
+        if result.get("reviews"):
+            actions.append("follow_fans")
+        return actions
     return ["review_opening", "test_slot"] if result["history_days"] else ["complete_history"]
 
 
@@ -126,6 +141,77 @@ def business_card(
             lines.append(f"历史日均流量 **{result['historical_average_traffic']:,}**")
         for item in result["focus_sessions"][:3]:
             lines.append(f"- 优先复盘 {safe_label(item['session_id'])} · 流量 {item['current_traffic']:,}")
+    elif skill == "session_traffic_funnel":
+        title = "单日场次流量诊断"
+        metrics = result.get("metrics", {})
+        def rate_text(key: str) -> str:
+            item = metrics.get(key, {})
+            value = item.get("value")
+            text = f"{value:.1%}" if isinstance(value, (int, float)) else "—"
+            return f"{text}（{TREND.get(item.get('trend', 'stable'), item.get('trend', ''))}）"
+        pool = result.get("traffic_pool", {})
+        lines += [
+            f"有效场次 **{result.get('valid_session_count', 0)}**　｜　剔除 **{result.get('excluded_session_count', 0)}**",
+            f"进房率 {rate_text('enter_rate')}　｜　送礼率 {rate_text('gift_rate')}　｜　评论率 {rate_text('comment_rate')}",
+            f"流量池 · **{pool.get('tier_label', '—')}**"
+            + (
+                f"（单小时曝光 **{pool['hourly_exposure']:,.0f}**）"
+                if isinstance(pool.get("hourly_exposure"), (int, float)) else ""
+            ),
+            f"优化重心 · {pool.get('focus', '')}",
+        ]
+        for line in result.get("suggestions", [])[:3]:
+            lines.append(f"- {safe_label(line)}")
+    elif skill == "session_fan_retention_ops":
+        title = "单场粉丝留存复盘"
+        rate = result.get("return_gift_rate")
+        rate_text = f"**{rate:.1%}**" if isinstance(rate, (int, float)) else "待补足前 3 天首礼基线"
+        lines += [
+            f"返场复送率 · {rate_text}　｜　首礼基线 **{result.get('first_gift_baseline_count', 0)}** 人",
+        ]
+        diagnosis = result.get("duration_diagnosis", {})
+        if diagnosis.get("range") == "45-75":
+            lines.append(
+                f"时长 **{diagnosis.get('duration_minutes')} 分钟** · 流量池 "
+                f"**{diagnosis.get('tier_label', '—')}**"
+            )
+        elif diagnosis.get("range") == "long":
+            hourly = diagnosis.get("hourly_wave")
+            lines.append(
+                f"长场次 **{diagnosis.get('duration_minutes')} 分钟** · 每小时音浪 "
+                f"**{hourly:,.0f}**" if isinstance(hourly, (int, float)) else "长场次时长已记录"
+            )
+        fans = result.get("potential_fans", [])[:6]
+        if fans:
+            lines.append("**可优先跟进**\n" + "\n".join(
+                f"- {safe_label(item['name'])} · {safe_label(item.get('reason', ''))} · 本场 {item.get('current_wave', 0):,}"
+                for item in fans
+            ))
+        whales = result.get("whale_trends", [])[:3]
+        if whales:
+            lines.append("**大额用户趋势**\n" + "\n".join(
+                f"- {safe_label(item['name'])} · {safe_label(item['trend'])}"
+                for item in whales
+            ))
+    elif skill == "anchor_support_guard":
+        title = "主播扶持与淘汰研判"
+        cycles = result.get("cycles", [])
+        lines.append(f"覆盖主播周期 **{len(cycles)}** 个")
+        for item in result.get("pending_approvals", [])[:4]:
+            lines.append(
+                f"- 待审批 {safe_label(item.get('anchor_name'))} · 周期 {item.get('cycle_no')}"
+                f" · {safe_label(item.get('tier_label'))} · {item.get('support_amount', 0):,.0f} 元"
+            )
+        for item in result.get("reviews", [])[:4]:
+            label = "淘汰提示" if item.get("result") == "elimination_hint" else "通过/正常"
+            lines.append(
+                f"- 第 {item.get('window_day')} 天研判 {safe_label(item.get('anchor_name'))} · {label}"
+            )
+        missing = result.get("missing_first_live", [])
+        if missing:
+            lines.append(f"待补齐首播日期 **{len(missing)}** 位主播")
+        if not cycles and not result.get("reviews"):
+            lines.append("当前日期没有命中 30/45/60 天窗口。")
     else:
         title = "返场复送与潜力粉丝"
         rate = result["return_gift_rate"]

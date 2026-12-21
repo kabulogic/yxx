@@ -156,3 +156,28 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
   chmod 600 deploy/certs/admin.key
   ```
 - 更新后启动：`docker compose up -d api admin-proxy`。
+
+## 运营 Skill 2.0（数据库迁移 0007）
+
+迁移 `0007_operations_skills` 新增以下正式事实表，并在 CSV/XLSX/截图上传流程中自动落库：
+
+- `daily_session_list`（单日场次 CSV）
+- `session_traffic_detail`（流量明细截图）
+- `fan_identity_map`、`fan_ingest_staging`、`fan_like_reward_log`、`fan_first_gift_log`（粉丝截图）
+- `performance_daily_summary`（XLSX 每日业绩汇总；主播明细写入 `anchor_performance_daily`）
+
+已接入的运营 Skill：
+
+- `session_traffic_funnel`：单日场次 CSV 上传后生成 4 天趋势、5% 评论/送礼及格线、45–75 分钟有效场次、4 档流量池和主持钩子话术。
+- `session_fan_retention_ops`：流量/粉丝截图后生成返场复送率、潜力粉丝、时长诊断和 ≥10000 音浪用户的近 7 天趋势。
+- `anchor_support_guard`：XLSX 上传或每日 09:00 定时任务执行 30 天扶持周期、45/60 天研判；结果写入 `support_cycles` / `review_decisions`，命中窗口时给团队负责人发送卡片。
+- `screenshot_ingest`：截图识别字段扩展到流量明细和粉丝明细的正式表字段；多页滚动截图按唯一键去重后写入 staging 与正式表（预览确认卡片流程后续完善）。
+
+### 机器人自由查询
+
+用户在自己的权限范围内可以用自然语言查询数据。模型只输出受控的 `data_query`（白名单数据集、日期、团队名、session_id、主播名），后端按 `tenant_key + operator_id + team_id` 重新做权限校验后查询数据库，绝不执行模型生成的 SQL。支持：
+
+- 旧版归档：`performance` / `sessions` / `traffic` / `first_gift` / `engagement`
+- 新版事实表：`daily_sessions` / `traffic_detail` / `fans` / `anchor_performance` / `performance_summary` / `support` / `reviews` / `anchors` / `team_profile`
+- 直接诊断：`funnel`（场次流量漏斗）、`fan_retention`（粉丝留存复盘）
+- `team` 可填团队名/别名，`"all"` 表示权限范围内所有团队；省略时优先当前团队。可查询团队会通过 `chat_query_context.accessible_teams` 提供给模型，但最终权限以后端校验为准。

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -12,13 +13,20 @@ from feishu_ops.application.chat_data import answer_chat
 from feishu_ops.application.pi_business import delivery_id
 from feishu_ops.application.pi_context import event_order, select_team
 from feishu_ops.config import get_settings
-from feishu_ops.delivery.pi_cards import team_upload_card, team_upload_form
+from feishu_ops.delivery.pi_cards import (
+    actions_for,
+    business_card,
+    team_upload_card,
+    team_upload_form,
+)
 from feishu_ops.delivery.sender import CardSender
 from feishu_ops.integrations.feishu.auth import TenantTokenProvider
 from feishu_ops.integrations.feishu.client import FeishuClient
 from feishu_ops.integrations.pi_agent import PiAgentClient
 from feishu_ops.persistence.database import create_database_engine, create_session_factory
+from feishu_ops.persistence.models import PiDeliveryModel, PiTeamModel, UserModel
 from feishu_ops.scheduler.pi_missing_submissions import send_missing_submissions
+from feishu_ops.skills.operations import compute_anchor_support_guard_for_all_teams
 from feishu_ops.workers.celery_app import celery_app
 
 
@@ -117,5 +125,78 @@ def check_pi_missing_submissions_task(task: Any, business_date: str | None = Non
         return asyncio.run(process())
     except (httpx.HTTPError, RuntimeError) as exc:
         raise task.retry(exc=exc, args=(day.isoformat(),), countdown=60, max_retries=3) from exc
+    finally:
+        engine.dispose()
+
+
+@celery_app.task(name="feishu_ops.run_anchor_support_guard")  # type: ignore[untyped-decorator]
+def run_anchor_support_guard_task(business_date: str | None = None) -> int:
+    settings = get_settings()
+    day = date.fromisoformat(business_date) if business_date else datetime.now(
+        ZoneInfo(settings.timezone),
+    ).date()
+    engine = create_database_engine(settings.database_url)
+    sessions = create_session_factory(engine)
+    try:
+        with sessions() as session:
+            results = compute_anchor_support_guard_for_all_teams(session, day)
+            queued: list[tuple[str, str, str, dict[str, Any]]] = []
+            for result in results:
+                if not result.get("reviews") and not result.get("pending_approvals"):
+                    continue
+                tenant_key = result["tenant_key"]
+                team = session.get(PiTeamModel, (tenant_key, result["team_id"]))
+                if team is None:
+                    continue
+                recipient = team.reminder_operator_id
+                if not recipient and team.owner_operator_id:
+                    owner = session.get(UserModel, (tenant_key, team.owner_operator_id))
+                    recipient = owner.feishu_open_id if owner is not None else None
+                if not recipient:
+                    continue
+                signature = json.dumps(
+                    {
+                        "reviews": result.get("reviews", []),
+                        "pending_approvals": result.get("pending_approvals", []),
+                    },
+                    sort_keys=True, ensure_ascii=False, default=str,
+                )
+                key = delivery_id("anchor-support", tenant_key, result["team_id"], signature)
+                row = session.get(PiDeliveryModel, key)
+                if row is not None and row.message_id:
+                    continue
+                if row is None:
+                    session.add(PiDeliveryModel(
+                        delivery_id=key, tenant_key=tenant_key, team_id=result["team_id"],
+                        business_date=day, kind="anchor_support_guard",
+                        payload={"result": result, "team": team.name, "recipient": recipient,
+                                 "dataset": "performance"},
+                    ))
+                queued.append((key, recipient, team.name, result))
+            session.commit()
+
+        async def send() -> int:
+            if not queued:
+                return 0
+            async with httpx.AsyncClient(base_url="https://open.feishu.cn") as client:
+                feishu = FeishuClient(TenantTokenProvider(settings, client), client)
+                sent = 0
+                for key, recipient, team_name, result in queued:
+                    actions = actions_for("anchor_support_guard", result)
+                    content = business_card(
+                        "anchor_support_guard", team_name, day.isoformat(), result, actions,
+                    )
+                    message_id = await feishu.send_message(
+                        "open_id", recipient, content, idempotency_key=key,
+                    )
+                    with sessions() as session:
+                        row = session.get(PiDeliveryModel, key, with_for_update=True)
+                        if row is not None:
+                            row.message_id = message_id
+                            session.commit()
+                    sent += 1
+                return sent
+
+        return asyncio.run(send())
     finally:
         engine.dispose()

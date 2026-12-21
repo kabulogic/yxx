@@ -129,7 +129,7 @@ class OperatorPermissionRepository:
             "screenshots": "traffic",
             "submission": "team_profile",
         }
-        action_map = {"write": "upload", "send": "confirm"}
+        action_map = {"write": "upload", "send": "analyze"}
         return admin_can(
             self.session,
             user,

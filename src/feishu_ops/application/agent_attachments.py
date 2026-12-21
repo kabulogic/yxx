@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from feishu_ops.api.agent_runtime import PiAgentClient
 from feishu_ops.api.feishu_events import EventEnvelope
 from feishu_ops.application.agent_requests import AgentRequest, build_agent_request
+from feishu_ops.application.operations_ingest import ingest_artifact_data
 from feishu_ops.application.pi_business import (
     ARTIFACT_LABELS,
     ENGAGEMENT,
@@ -52,6 +53,7 @@ from feishu_ops.persistence.models import (
     PiDeliveryModel,
     PiTeamModel,
 )
+from feishu_ops.skills.operations import operations_results
 from feishu_ops.storage.object_store import FileSystemObjectStore
 from feishu_ops.tools.authorization import ToolAuthorization, ToolAuthorizationError, ToolContext
 
@@ -225,6 +227,7 @@ class AgentAttachmentService:
                 try:
                     confirmation, queued = self._persist(
                         session, artifact, recognition, rows, context, agent_request, order,
+                        content=response.content,
                     )
                 except ToolAuthorizationError:
                     confirmation = "附件已保存，请联系管理员开通该数据的所需权限。"
@@ -518,7 +521,8 @@ class AgentAttachmentService:
             registered.append({"artifact_id": artifact.artifact_id, "member_path": str(path)[:1024]})
             try:
                 issue, _ = self._persist(
-                    session, artifact, recognized, item.rows, context, request, order, from_archive=True,
+                    session, artifact, recognized, item.rows, context, request, order,
+                    from_archive=True, content=item.member.content,
                 )
             except ToolAuthorizationError:
                 issue = "请联系管理员开通该类素材的归档权限。"
@@ -582,6 +586,7 @@ class AgentAttachmentService:
         order: str,
         *,
         from_archive: bool = False,
+        content: bytes | None = None,
     ) -> tuple[str | None, list[str]]:
         if not context.team_id:
             return "已保存附件。请发送「当前团队：团队名」并重新上传以归档业务数据。", []
@@ -602,6 +607,16 @@ class AgentAttachmentService:
         if artifact.business_date is None:
             return "请核对素材里的业务日期。", []
         artifact.validation_status = "valid"
+        ingest_artifact_data(
+            session,
+            team,
+            artifact.artifact_id,
+            artifact.artifact_type,
+            artifact.session_key,
+            artifact.business_date,
+            recognition,
+            content,
+        )
         if from_archive:
             return None, []
         session.flush()
@@ -620,40 +635,63 @@ class AgentAttachmentService:
         except ToolAuthorizationError:
             return "已归档业务数据。当前权限仅支持本次归档。", []
         analysis = business_result(session, team, artifact)
-        if analysis is None:
-            if artifact.artifact_type in {TRAFFIC, ENGAGEMENT}:
-                return "已归档业务数据。补齐同场流量明细和点赞打赏截图后会自动研判。", []
-            return None, []
-        skill, result, signature = analysis
-        key = delivery_id(context.tenant_key, team.team_id, context.operator_id, skill,
-                          artifact.business_date, signature)
-        existing = session.get(PiDeliveryModel, key)
-        if existing is not None and not existing.message_id:
-            existing.payload = {**existing.payload, "result": result}
-        elif existing is not None and existing.payload.get("result") != result:
-            key = delivery_id(key, json.dumps(result, sort_keys=True, ensure_ascii=False))
+        queued: list[str] = []
+        if analysis is not None:
+            skill, result, signature = analysis
+            key = delivery_id(context.tenant_key, team.team_id, context.operator_id, skill,
+                              artifact.business_date, signature)
             existing = session.get(PiDeliveryModel, key)
-        queued = []
-        if existing is None:
-            session.add(PiDeliveryModel(
-                delivery_id=key, tenant_key=context.tenant_key, team_id=team.team_id,
-                business_date=artifact.business_date, kind=skill,
-                payload={"result": result, "team": team.name, "recipient": context.operator_id,
-                         "dataset": group},
-            ))
-            queued.append(key)
-        elif not existing.message_id:
-            queued.append(key)
-        if result.get("celebration_required"):
-            key = delivery_id(context.tenant_key, team.team_id, "celebration", artifact.business_date)
-            if session.get(PiDeliveryModel, key) is None:
+            if existing is not None and not existing.message_id:
+                existing.payload = {**existing.payload, "result": result}
+            elif existing is not None and existing.payload.get("result") != result:
+                key = delivery_id(key, json.dumps(result, sort_keys=True, ensure_ascii=False))
+                existing = session.get(PiDeliveryModel, key)
+            if existing is None:
                 session.add(PiDeliveryModel(
                     delivery_id=key, tenant_key=context.tenant_key, team_id=team.team_id,
-                    business_date=artifact.business_date, kind="celebration",
-                    payload={"waves": result["daily_sound_waves"], "recipient": context.operator_id,
+                    business_date=artifact.business_date, kind=skill,
+                    payload={"result": result, "team": team.name, "recipient": context.operator_id,
                              "dataset": group},
                 ))
                 queued.append(key)
+            elif not existing.message_id:
+                queued.append(key)
+            if result.get("celebration_required"):
+                celebration_key = delivery_id(
+                    context.tenant_key, team.team_id, "celebration", artifact.business_date,
+                )
+                if session.get(PiDeliveryModel, celebration_key) is None:
+                    session.add(PiDeliveryModel(
+                        delivery_id=celebration_key, tenant_key=context.tenant_key,
+                        team_id=team.team_id, business_date=artifact.business_date,
+                        kind="celebration",
+                        payload={"waves": result["daily_sound_waves"],
+                                 "recipient": context.operator_id, "dataset": group},
+                    ))
+                    queued.append(celebration_key)
+        for skill, result, signature in operations_results(session, team, artifact):
+            op_key = delivery_id(
+                context.tenant_key, team.team_id, context.operator_id, skill,
+                artifact.business_date, signature,
+            )
+            op_existing = session.get(PiDeliveryModel, op_key)
+            if op_existing is not None and not op_existing.message_id:
+                op_existing.payload = {**op_existing.payload, "result": result}
+            elif op_existing is not None and op_existing.payload.get("result") != result:
+                op_key = delivery_id(op_key, json.dumps(result, sort_keys=True, ensure_ascii=False))
+                op_existing = session.get(PiDeliveryModel, op_key)
+            if op_existing is None:
+                session.add(PiDeliveryModel(
+                    delivery_id=op_key, tenant_key=context.tenant_key, team_id=team.team_id,
+                    business_date=artifact.business_date, kind=skill,
+                    payload={"result": result, "team": team.name, "recipient": context.operator_id,
+                             "dataset": group},
+                ))
+                queued.append(op_key)
+            elif not op_existing.message_id:
+                queued.append(op_key)
+        if not queued and analysis is None and artifact.artifact_type in {TRAFFIC, ENGAGEMENT}:
+            return "已归档业务数据。补齐同场流量明细和点赞打赏截图后会自动研判。", []
         return None, queued
 
     async def _deliver(
@@ -705,6 +743,8 @@ class AgentAttachmentService:
         self, request: dict[str, Any], skill: str, metrics: dict[str, Any],
     ) -> list[str]:
         choices = actions_for(skill, metrics)
+        if skill not in {"performance-trend", "session-traffic-trend", "return-gift-potential-fans"}:
+            return choices
         try:
             response = await self.pi.run({
                 **request, "message": "根据已验证的业务指标选择建议顺序。",

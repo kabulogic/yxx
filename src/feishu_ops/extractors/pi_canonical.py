@@ -26,6 +26,20 @@ class FanEvidence(BaseModel):
     likes: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     watch_minutes: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     contribution_score: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    contribution_value: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    wealth_level: int | None = Field(default=None, ge=0)
+    is_level_hidden: bool | None = None
+    comment_count: int | None = Field(default=None, ge=0)
+    accompany_days_15d: int | None = Field(default=None, ge=0)
+    accompany_total_15d: int | None = Field(default=None, ge=0)
+    gender: str | None = Field(default=None, max_length=16)
+    age: int | None = Field(default=None, ge=0)
+    region: str | None = Field(default=None, max_length=64)
+    is_fan: bool | None = None
+    activity_tags: list[str] = Field(default_factory=list)
+    rank_no: int | None = Field(default=None, ge=1)
+    is_nickname_truncated: bool | None = None
+    raw_page_no: int | None = Field(default=None, ge=1)
 
 
 class AttachmentRecognition(BaseModel):
@@ -36,6 +50,28 @@ class AttachmentRecognition(BaseModel):
     traffic: int | None = Field(default=None, ge=0, le=10**12)
     fans: list[FanEvidence] = Field(default_factory=list, max_length=150)
     fans_complete: bool = False
+    session_pass_status: str | None = Field(default=None, max_length=16)
+    agent_name: str | None = Field(default=None, max_length=128)
+    end_time: str | None = None
+    duration_text: str | None = Field(default=None, max_length=64)
+    duration_sec: int | None = Field(default=None, ge=0)
+    wave_income: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    gift_users: int | None = Field(default=None, ge=0)
+    gift_rate: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    member_income: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    star_guard_income: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    exposure_users: int | None = Field(default=None, ge=0, le=10**12)
+    enter_users: int | None = Field(default=None, ge=0, le=10**12)
+    enter_rate: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    avg_online_users: int | None = Field(default=None, ge=0)
+    peak_online_users: int | None = Field(default=None, ge=0)
+    avg_watch_minutes: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    comment_users: int | None = Field(default=None, ge=0)
+    like_count: int | None = Field(default=None, ge=0, le=10**12)
+    new_fans: int | None = Field(default=None, ge=0)
+    share_count: int | None = Field(default=None, ge=0)
+    join_fan_club_users: int | None = Field(default=None, ge=0)
+    compare_last_7_sessions: dict[str, object] = Field(default_factory=dict)
 
     def session_time(self) -> datetime | None:
         if not self.session_start:
