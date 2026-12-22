@@ -21,6 +21,7 @@ from feishu_ops.admin.schemas import (
     GrantCreateRequest,
     GrantUpdateRequest,
     PlatformLoginRequest,
+    SensitivePermissionsRequest,
     TeamAnchorCreateRequest,
     TeamAnchorUpdateRequest,
     TeamCreateRequest,
@@ -628,6 +629,44 @@ def create_admin_router(
             },
             "team_scope_modes": sorted(service.TEAM_SCOPE_MODES),
         }
+
+    @admin_router.get("/users/{user_id}/sensitive-permissions")
+    def admin_sensitive_permissions(
+        user_id: str,
+        session: Session = Depends(db_session),
+        user: UserModel = Depends(current_user),
+    ) -> dict[str, Any]:
+        if user.role != "director" and user.user_id != user_id:
+            raise HTTPException(status_code=403, detail="无权查看该用户权限")
+        target = session.get(UserModel, (user.tenant_key, user_id))
+        if target is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        return {
+            "user_id": target.user_id,
+            "role": target.role,
+            "permissions": service.sensitive_permission_state(session, target),
+            "labels": service.SENSITIVE_DATASETS,
+        }
+
+    @admin_router.put("/users/{user_id}/sensitive-permissions")
+    def admin_set_sensitive_permissions(
+        user_id: str,
+        payload: SensitivePermissionsRequest,
+        session: Session = Depends(db_session),
+        user: UserModel = Depends(current_user),
+    ) -> dict[str, Any]:
+        require_director(user)
+        return service.set_sensitive_permissions(
+            session,
+            user.tenant_key,
+            user_id,
+            {
+                "performance": payload.performance,
+                "fans": payload.fans,
+                "anchor_support": payload.anchor_support,
+            },
+            user,
+        )
 
     @admin_router.get("/users/{user_id}/permissions")
     def admin_user_permissions(

@@ -119,3 +119,9 @@ class AnchorMappingNewRequest(StrictModel):
 
 class BindChatRequest(StrictModel):
     chat_id: str = Field(min_length=1, max_length=128)
+
+
+class SensitivePermissionsRequest(StrictModel):
+    performance: bool
+    fans: bool
+    anchor_support: bool

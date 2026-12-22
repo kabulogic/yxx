@@ -64,9 +64,11 @@ Tenant 公司 (tenant_key)
 | 角色 | 团队范围 | 数据集与动作 |
 | --- | --- | --- |
 | 总监 | all | 全部数据集、全部动作 |
-| 运营 | owned | `team_profile`: read；`performance`: read/upload/analyze；`sessions`: read/upload/analyze；`traffic`: read/upload/analyze/confirm；`fans`: read/upload/analyze/confirm；`anchors`: read/confirm（确认本团上传时的主播列名映射，不能新增/改主播档案）；`anchor_support`: read。默认无 `approve`、`manage`、`audit`、`config` |
+| 运营 | owned | 基础默认：`team_profile`: read；`sessions`: read/upload/analyze；`traffic`: read/upload/analyze/confirm；`anchors`: read/confirm（确认本团上传时的主播列名映射，不能新增/改主播档案）；`performance`/`fans` 仅允许上传（默认不可查看敏感明细）。敏感开关（默认关闭，总监按运营开启）：查看业绩与财务数据 `performance`: read/analyze；查看粉丝明细 `fans`: read/analyze；查看扶持与审批数据 `anchor_support`: read/analyze。默认无 `approve`、`manage`、`audit`、`config` |
 
 审批：超额档/特批档统一由总监审批，**不引入“运营主管”角色**。
+
+权限页面简化为“角色默认权限 + 3 个敏感数据开关”：运营团队范围固定为本人负责的团；总监可勾选是否允许该运营查看业绩与财务、粉丝明细、扶持与审批数据；`audit`/`config` 仍仅总监可访问。
 
 ### 2.4 判定
 

@@ -58,13 +58,18 @@ DATASETS = (
 ACTIONS = ("read", "upload", "analyze", "confirm", "approve", "manage")
 DEFAULT_OPERATOR_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "team_profile": ("read",),
-    "performance": ("read", "upload", "analyze"),
+    "performance": ("upload",),
     "sessions": ("read", "upload", "analyze"),
     "traffic": ("read", "upload", "analyze", "confirm"),
-    "fans": ("read", "upload", "analyze", "confirm"),
+    "fans": ("upload",),
     "anchors": ("read", "confirm"),
-    "anchor_support": ("read",),
 }
+SENSITIVE_DATASETS: dict[str, str] = {
+    "performance": "查看业绩与财务数据",
+    "fans": "查看粉丝明细",
+    "anchor_support": "查看扶持与审批数据",
+}
+SENSITIVE_ACTIONS = ["read", "analyze"]
 
 
 def _fail(status_code: int, detail: str) -> NoReturn:
@@ -1746,4 +1751,102 @@ def decide_support_cycle(
         "status": cycle.status,
         "already_decided": False,
         "message": "已通过扶持档位审批" if approve else "已驳回扶持档位审批",
+    }
+
+
+def sensitive_permission_state(session: Session, user: UserModel) -> dict[str, bool]:
+    if user.role == "director":
+        return {dataset: True for dataset in SENSITIVE_DATASETS}
+    if user.role != "operator":
+        return {dataset: False for dataset in SENSITIVE_DATASETS}
+    grants = session.scalars(
+        select(PermissionGrantModel).where(
+            PermissionGrantModel.tenant_key == user.tenant_key,
+            PermissionGrantModel.subject_type == "user",
+            PermissionGrantModel.subject_id == user.user_id,
+            PermissionGrantModel.dataset.in_(list(SENSITIVE_DATASETS)),
+            PermissionGrantModel.active.is_(True),
+        )
+    ).all()
+    return {
+        dataset: any(
+            grant.dataset == dataset and "read" in (grant.actions or [])
+            for grant in grants
+        )
+        for dataset in SENSITIVE_DATASETS
+    }
+
+
+def set_sensitive_permissions(
+    session: Session,
+    tenant_key: str,
+    user_id: str,
+    flags: dict[str, bool],
+    actor: UserModel,
+) -> dict[str, Any]:
+    target = _user_or_404(session, tenant_key, user_id)
+    if target.role == "director":
+        _fail(400, "总监拥有全部权限，无需配置敏感权限")
+    if target.role != "operator":
+        _fail(400, "只有运营可以配置敏感权限")
+    if target.status != "active":
+        _fail(400, "不能给已停用的用户配置权限")
+    if actor.role != "director" or actor.status != "active":
+        _fail(403, "仅总监可以配置敏感权限")
+    changed: dict[str, Any] = {}
+    for dataset, enabled in flags.items():
+        if dataset not in SENSITIVE_DATASETS:
+            _fail(400, "未知的敏感数据集")
+        grants = session.scalars(
+            select(PermissionGrantModel).where(
+                PermissionGrantModel.tenant_key == tenant_key,
+                PermissionGrantModel.subject_type == "user",
+                PermissionGrantModel.subject_id == target.user_id,
+                PermissionGrantModel.dataset == dataset,
+            )
+        ).all()
+        if enabled:
+            if not grants:
+                grant = PermissionGrantModel(
+                    grant_id=str(uuid.uuid4()),
+                    tenant_key=tenant_key,
+                    subject_type="user",
+                    subject_id=target.user_id,
+                    dataset=dataset,
+                    actions=list(SENSITIVE_ACTIONS),
+                    team_scope_mode="owned",
+                    team_ids=[],
+                    active=True,
+                    created_by=actor.user_id,
+                )
+                session.add(grant)
+                changed[dataset] = "enabled"
+            else:
+                keep = grants[0]
+                keep.actions = sorted(set(keep.actions or []) | set(SENSITIVE_ACTIONS))
+                keep.team_scope_mode = "owned"
+                keep.team_ids = []
+                keep.active = True
+                for extra in grants[1:]:
+                    session.delete(extra)
+                changed[dataset] = "enabled"
+        else:
+            for grant in grants:
+                session.delete(grant)
+            changed[dataset] = "disabled"
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="config",
+        resource_type="user",
+        resource_id=target.user_id,
+        detail={"sensitive_permissions": changed},
+    )
+    session.commit()
+    return {
+        "user_id": target.user_id,
+        "role": target.role,
+        "permissions": sensitive_permission_state(session, target),
     }

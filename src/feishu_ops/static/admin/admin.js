@@ -857,112 +857,76 @@ async function renderAnchors(main, tab = 'anchors') {
 
 // ---------------------------------------------------------------- permissions
 async function renderPermissions(main) {
-  const [users, metas] = await Promise.all([
-    api('/api/admin/users'),
-    api('/api/admin/permissions/defaults'),
-  ]);
-  state.permissionsMeta = metas;
+  const users = await api('/api/admin/users');
   const operators = users.filter((u) => u.role === 'operator');
   if (!state.selectedUserId) {
     state.selectedUserId = state.me.role === 'operator' ? state.me.user_id : (operators[0] && operators[0].user_id) || null;
   }
-  const teams = await api('/api/admin/teams');
+  const optionItems = [];
+  if (state.me.role === 'director') {
+    const self = users.find((u) => u.user_id === state.me.user_id);
+    if (self) optionItems.push({ value: self.user_id, label: `${self.name}（总监，全部权限）` });
+  }
+  for (const u of operators) optionItems.push({ value: u.user_id, label: `${u.name}（运营）` });
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 权限管理</div><h2>权限管理</h2></div></div>
     <div class="card">
       <div class="toolbar">
         <span class="muted">用户：</span>
-        <select id="permission-user">${options(
-          (state.me.role === 'director' ? [[state.me.user_id, `${state.me.name}（总监，全部权限）`]] : [])
-            .concat(operators.map((u) => ({ value: u.user_id, label: `${u.name}（运营）` })))
-            .map((x) => Array.isArray(x) ? { value: x[0], label: x[1] } : x),
-          state.selectedUserId,
-        )}</select>
+        <select id="permission-user">${options(optionItems, state.selectedUserId)}</select>
       </div>
       <div id="permission-body" class="loading">加载中...</div>
     </div>`;
   document.getElementById('permission-user').addEventListener('change', (event) => {
     state.selectedUserId = event.target.value;
-    loadPermissionBody(main, teams);
+    loadSensitivePermissionBody(main);
   });
-  await loadPermissionBody(main, teams);
+  await loadSensitivePermissionBody(main);
 }
 
-async function loadPermissionBody(main, teams) {
+async function loadSensitivePermissionBody(main) {
   const body = document.getElementById('permission-body');
-  if (!state.selectedUserId) { body.innerHTML = '<div class="empty">暂无运营用户</div>'; return; }
-  const data = await api(`/api/admin/users/${state.selectedUserId}/permissions`);
-  const canEdit = state.me.role === 'director';
-  const meta = state.permissionsMeta;
-  const datasetOptions = meta.datasets.map((d) => ({ value: d, label: d }));
-  const defaultHtml = data.director
-    ? '<div class="alert alert-info">总监拥有本公司全部团队、全部数据集、全部动作的权限（隐含，不需要授权）。</div>'
-    : `<div class="field"><label>角色默认权限（只读）</label>
-        <div class="table-wrap"><table><thead><tr><th>数据集</th><th>动作</th><th>团队范围</th></tr></thead>
-        <tbody>${Object.entries(data.defaults || {}).map(([ds, actions]) => `<tr><td>${esc(ds)}</td><td>${esc(actions.join(', '))}</td><td>自己负责的团</td></tr>`).join('')}</tbody></table></div></div>`;
-  const grantsHtml = (data.grants || []).length ? `<div class="table-wrap"><table>
-      <thead><tr><th>数据集</th><th>动作</th><th>团队范围</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody>${data.grants.map((g) => `<tr>
-        <td>${esc(g.dataset)}</td><td>${esc((g.actions || []).join(', '))}</td>
-        <td>${g.team_scope_mode === 'owned' ? '自己负责的团' : g.team_scope_mode === 'all' ? '全部团' : `指定团：${(g.team_ids || []).map((id) => {
-          const team = teams.find((t) => t.team_id === id); return team ? team.name : id;
-        }).join('、')}`}</td>
-        <td>${g.active ? '<span class="tag tag-green">启用</span>' : '<span class="tag">停用</span>'}</td>
-        ${canEdit ? `<td><div class="actions"><button class="btn-link" data-toggle-grant="${esc(g.grant_id)}" data-active="${g.active}">${g.active ? '停用' : '启用'}</button><button class="btn-link" data-delete-grant="${esc(g.grant_id)}">删除</button></div></td>` : '<td>—</td>'}
-      </tr>`).join('')}</tbody></table></div>` : '<div class="empty">暂无额外授权</div>';
+  if (!body) return;
+  if (!state.selectedUserId) {
+    body.innerHTML = '<div class="empty">暂无运营用户</div>';
+    return;
+  }
+  const data = await api(`/api/admin/users/${state.selectedUserId}/sensitive-permissions`);
+  if (data.role === 'director') {
+    body.innerHTML = '<div class="alert alert-info">总监拥有本公司全部团队、全部数据集、全部动作的权限（隐含，不需要配置）。</div>';
+    return;
+  }
+  const canEdit = state.me.role === 'director' && data.role === 'operator';
+  const labels = data.labels || {};
+  const rows = [
+    ['performance', labels.performance || '查看业绩与财务数据', '业绩表、音浪、主播每日业绩、团每日汇总'],
+    ['fans', labels.fans || '查看粉丝明细', '粉丝名单、贡献值、首次送礼、返场复送、潜力粉丝、大额用户'],
+    ['anchor_support', labels.anchor_support || '查看扶持与审批数据', '扶持档位、扶持金额、45/60 天研判、待审批周期'],
+  ];
   body.innerHTML = `
-    ${defaultHtml}
-    <div class="field"><label>额外授权</label>${grantsHtml}</div>
-    ${canEdit && !data.director ? `<div class="card" style="box-shadow:none;border:1px solid var(--border);background:#fafbfc">
-      <form id="grant-form">
-        <div class="field-row">
-          ${formField('数据集', `<select id="grant-dataset">${options(datasetOptions, 'fans')}</select>`, true)}
-          ${formField('团队范围', `<select id="grant-scope"><option value="owned">自己负责的团</option><option value="teams">指定团</option><option value="all">全部团</option></select>`)}
-        </div>
-        <div class="field"><label>动作<span class="required">*</span></label>
-          <div class="checkbox-list">${meta.actions.map((a) => `<label><input type="checkbox" class="grant-action" value="${esc(a)}" ${a === 'read' ? 'checked' : ''} />${esc(a)}</label>`).join('')}</div>
-        </div>
-        <div class="field" id="grant-teams-field" style="display:none"><label>指定团</label>
-          <div class="checkbox-list">${teams.map((t) => `<label><input type="checkbox" class="grant-team" value="${esc(t.team_id)}" />${esc(t.name)}</label>`).join('') || '<span class="muted">暂无团队</span>'}</div>
-        </div>
-        <button class="btn btn-primary" type="submit">保存授权</button>
-      </form></div>` : ''}
-    ${!data.director ? `<div class="muted small">有效权限 = 角色默认权限 + 上述额外授权（任一命中即允许）；保存后立即生效。</div>` : ''}`;
-  if (canEdit && !data.director) {
-    const scope = body.querySelector('#grant-scope');
-    scope.addEventListener('change', () => {
-      body.querySelector('#grant-teams-field').style.display = scope.value === 'teams' ? '' : 'none';
-    });
-    body.querySelector('#grant-form').addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const actions = Array.from(body.querySelectorAll('.grant-action:checked')).map((el) => el.value);
-      const team_ids = Array.from(body.querySelectorAll('.grant-team:checked')).map((el) => el.value);
+    <div class="alert alert-info">基础权限（默认开启）：团队资料、单日场次、单场流量、主播档案；团队范围仅自己负责的团。</div>
+    <div class="field"><label>敏感数据权限</label>
+      ${rows.map(([key, label, desc]) => `<div class="card" style="box-shadow:none;border:1px solid var(--border);padding:12px;margin-bottom:10px">
+        <label style="display:flex;align-items:center;gap:10px;cursor:${canEdit ? 'pointer' : 'default'}">
+          <input type="checkbox" id="sensitive-${key}" ${data.permissions[key] ? 'checked' : ''} ${canEdit ? '' : 'disabled'} style="width:18px;height:18px" />
+          <span><strong>${esc(label)}</strong><span class="muted small" style="display:block">${esc(desc)}</span></span>
+        </label>
+      </div>`).join('')}
+    </div>
+    ${canEdit ? '<button class="btn btn-primary" id="save-sensitive-btn">保存敏感权限</button>' : '<div class="muted small">只有总监可以修改权限。</div>'}
+  `;
+  if (canEdit) {
+    body.querySelector('#save-sensitive-btn').addEventListener('click', async () => {
       try {
-        await api(`/api/admin/users/${state.selectedUserId}/permissions`, { method: 'POST', body: {
-          dataset: body.querySelector('#grant-dataset').value,
-          actions,
-          team_scope_mode: scope.value,
-          team_ids,
-        }});
-        toast('授权已保存', 'success');
-        await loadPermissionBody(main, teams);
+        const payload = {};
+        for (const [key] of rows) payload[key] = body.querySelector(`#sensitive-${key}`).checked;
+        await api(`/api/admin/users/${state.selectedUserId}/sensitive-permissions`, {
+          method: 'PUT', body: payload,
+        });
+        toast('权限已保存', 'success');
+        await loadSensitivePermissionBody(main);
       } catch (err) { toast(err.message, 'error'); }
     });
-    body.querySelectorAll('[data-toggle-grant]').forEach((btn) => btn.addEventListener('click', async () => {
-      try {
-        await api(`/api/admin/permission-grants/${btn.dataset.toggleGrant}`, { method: 'PATCH', body: { active: btn.dataset.active !== 'true' } });
-        toast('已更新', 'success');
-        await loadPermissionBody(main, teams);
-      } catch (err) { toast(err.message, 'error'); }
-    }));
-    body.querySelectorAll('[data-delete-grant]').forEach((btn) => btn.addEventListener('click', async () => {
-      if (!window.confirm('确认删除该授权？')) return;
-      try {
-        await api(`/api/admin/permission-grants/${btn.dataset.deleteGrant}`, { method: 'DELETE' });
-        toast('已删除', 'success');
-        await loadPermissionBody(main, teams);
-      } catch (err) { toast(err.message, 'error'); }
-    }));
   }
 }
 

@@ -530,3 +530,65 @@ async def test_director_can_change_user_role(tmp_path) -> None:
         )
         assert blocked.status_code == 400
         assert "负责人" in blocked.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_sensitive_permissions_switches(tmp_path) -> None:
+    from feishu_ops.admin import service as admin_service
+
+    factory = session_factory(tmp_path / "sensitive.db")
+    app = create_app(settings(), admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        csrf = await login_platform(client)
+        created = await client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={"name": "公司D", "tenant_key": "tenant-d", "director_name": "总监D"},
+        )
+        assert created.status_code == 200
+        director_id = created.json()["director"]["user_id"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-d", director_id)
+        operator = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "运营D"},
+            )
+        ).json()
+        team = (
+            await director.post(
+                "/api/admin/teams",
+                headers=auth_headers(csrf),
+                json={"name": "团D", "owner_operator_id": operator["user_id"]},
+            )
+        ).json()
+        initial = await director.get(
+            f"/api/admin/users/{operator['user_id']}/sensitive-permissions"
+        )
+        assert initial.status_code == 200, initial.text
+        assert initial.json()["permissions"] == {
+            "performance": False, "fans": False, "anchor_support": False,
+        }
+        updated = await director.put(
+            f"/api/admin/users/{operator['user_id']}/sensitive-permissions",
+            headers=auth_headers(csrf),
+            json={"performance": True, "fans": False, "anchor_support": True},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["permissions"] == {
+            "performance": True, "fans": False, "anchor_support": True,
+        }
+
+    with factory() as session:
+        user = session.get(UserModel, ("tenant-d", operator["user_id"]))
+        assert user is not None
+        assert admin_service.can(session, user, "performance", "read", team["team_id"])
+        assert admin_service.can(session, user, "anchor_support", "read", team["team_id"])
+        assert not admin_service.can(session, user, "fans", "read", team["team_id"])
+        # Basic permissions remain available without the sensitive switch.
+        assert admin_service.can(session, user, "sessions", "read", team["team_id"])
+        assert admin_service.can(session, user, "anchors", "read", team["team_id"])
