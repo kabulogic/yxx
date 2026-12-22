@@ -859,19 +859,21 @@ async function renderAnchors(main, tab = 'anchors') {
 async function renderPermissions(main) {
   const data = await api('/api/admin/sensitive-permissions');
   const operators = data.operators || [];
-  const labels = data.labels || {};
   const canEdit = state.me.role === 'director';
   const counts = {
     performance: operators.filter((u) => u.permissions.performance).length,
     fans: operators.filter((u) => u.permissions.fans).length,
     anchor_support: operators.filter((u) => u.permissions.anchor_support).length,
   };
-  const tag = (enabled) => enabled
-    ? '<span class="tag tag-green">已开通</span>'
-    : '<span class="tag">未开通</span>';
+  const permCell = (user, key, label) => {
+    const enabled = !!user.permissions[key];
+    const cls = `perm-toggle ${enabled ? 'on' : 'off'}${canEdit ? '' : ' disabled'}`;
+    const title = canEdit ? (enabled ? `点击关闭「${label}」` : `点击开通「${label}」`) : (enabled ? '已开通' : '未开通');
+    return `<button type="button" class="${cls}" title="${esc(title)}" data-toggle-perm="${esc(user.user_id)}" data-perm="${key}" ${canEdit ? '' : 'disabled'}>${enabled ? '✓' : '✕'}</button>`;
+  };
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 权限管理</div><h2>权限管理</h2></div></div>
-    <div class="alert alert-info">运营基础权限默认开启（团队资料、单日场次、单场流量、主播档案），团队范围固定为本人负责的团；下面只控制敏感数据是否可查看。</div>
+    <div class="alert alert-info">运营基础权限默认开启（团队资料、单日场次、单场流量、主播档案），团队范围固定为本人负责的团；绿色 ✓ 表示敏感权限已开通，灰色 ✕ 表示未开通，点击图标即可切换。</div>
     <div class="stat-grid">
       <div class="stat" style="cursor:default"><div class="num">${operators.length}</div><div class="label">运营人数</div></div>
       <div class="stat" style="cursor:default"><div class="num">${counts.performance}</div><div class="label">已开通业绩与财务</div></div>
@@ -879,56 +881,40 @@ async function renderPermissions(main) {
       <div class="stat" style="cursor:default"><div class="num">${counts.anchor_support}</div><div class="label">已开通扶持与审批</div></div>
     </div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>运营</th><th>负责团</th><th>飞书</th><th>业绩与财务</th><th>粉丝明细</th><th>扶持与审批</th><th>操作</th></tr></thead>
+      <thead><tr><th>运营</th><th>负责团</th><th>飞书</th><th>业绩与财务</th><th>粉丝明细</th><th>扶持与审批</th></tr></thead>
       <tbody>${operators.length ? operators.map((u) => `<tr>
         <td>${esc(u.name)}</td>
         <td>${(u.managed_teams || []).length ? u.managed_teams.map((t) => `<span class="chip">${esc(t.name)}</span>`).join(' ') : '<span class="muted">未分配</span>'}</td>
         <td>${u.feishu_bound ? '<span class="tag tag-green">已绑定</span>' : '<span class="tag tag-orange">未绑定</span>'}</td>
-        <td>${tag(u.permissions.performance)}</td>
-        <td>${tag(u.permissions.fans)}</td>
-        <td>${tag(u.permissions.anchor_support)}</td>
-        <td>${canEdit ? `<button class="btn btn-small" data-edit-perm="${esc(u.user_id)}">配置权限</button>` : '<span class="muted small">只读</span>'}</td>
-      </tr>`).join('') : '<tr><td colspan="7"><div class="empty">还没有运营人员</div></td></tr>'}</tbody>
+        <td>${permCell(u, 'performance', '业绩与财务')}</td>
+        <td>${permCell(u, 'fans', '粉丝明细')}</td>
+        <td>${permCell(u, 'anchor_support', '扶持与审批')}</td>
+      </tr>`).join('') : '<tr><td colspan="6"><div class="empty">还没有运营人员</div></td></tr>'}</tbody>
     </table></div></div>`;
   if (canEdit) {
-    main.querySelectorAll('[data-edit-perm]').forEach((btn) => btn.addEventListener('click', () => {
-      const operator = operators.find((u) => u.user_id === btn.dataset.editPerm);
-      if (operator) openSensitivePermissionModal(main, operator, labels);
+    main.querySelectorAll('[data-toggle-perm]').forEach((btn) => btn.addEventListener('click', async () => {
+      const operator = operators.find((u) => u.user_id === btn.dataset.togglePerm);
+      if (!operator) return;
+      const key = btn.dataset.perm;
+      const payload = {
+        performance: !!operator.permissions.performance,
+        fans: !!operator.permissions.fans,
+        anchor_support: !!operator.permissions.anchor_support,
+      };
+      payload[key] = !payload[key];
+      btn.disabled = true;
+      try {
+        await api(`/api/admin/users/${operator.user_id}/sensitive-permissions`, {
+          method: 'PUT', body: payload,
+        });
+        toast(`${operator.name} 的权限已更新`, 'success');
+        await renderPermissions(main);
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, 'error');
+      }
     }));
   }
-}
-
-function openSensitivePermissionModal(main, operator, labels) {
-  const rows = [
-    ['performance', labels.performance || '查看业绩与财务数据', '业绩表、音浪、主播每日业绩、团每日汇总'],
-    ['fans', labels.fans || '查看粉丝明细', '粉丝名单、贡献值、首次送礼、返场复送、潜力粉丝、大额用户'],
-    ['anchor_support', labels.anchor_support || '查看扶持与审批数据', '扶持档位、扶持金额、45/60 天研判、待审批周期'],
-  ];
-  const mask = modal(`<h3>配置敏感权限：${esc(operator.name)}</h3>
-    <form id="sensitive-form">
-      <div class="alert alert-info">基础权限默认开启；团队范围固定为本人负责的团。${(operator.managed_teams || []).length ? '' : ' 该运营目前未负责任何团队。'}</div>
-      ${rows.map(([key, label, desc]) => `<div class="card" style="box-shadow:none;border:1px solid var(--border);padding:12px;margin-bottom:10px">
-        <label style="display:flex;align-items:center;gap:10px;cursor:pointer">
-          <input type="checkbox" id="sensitive-${key}" ${operator.permissions[key] ? 'checked' : ''} style="width:18px;height:18px" />
-          <span><strong>${esc(label)}</strong><span class="muted small" style="display:block">${esc(desc)}</span></span>
-        </label>
-      </div>`).join('')}
-      <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
-    </form>`, true);
-  closeOn(mask, '[data-close]');
-  mask.querySelector('#sensitive-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    try {
-      const payload = {};
-      for (const [key] of rows) payload[key] = mask.querySelector(`#sensitive-${key}`).checked;
-      await api(`/api/admin/users/${operator.user_id}/sensitive-permissions`, {
-        method: 'PUT', body: payload,
-      });
-      mask.remove();
-      toast('权限已保存', 'success');
-      await renderPermissions(main);
-    } catch (err) { toast(err.message, 'error'); }
-  });
 }
 
 // ---------------------------------------------------------------- audit

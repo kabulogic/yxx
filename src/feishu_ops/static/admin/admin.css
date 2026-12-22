@@ -229,3 +229,24 @@ code { background: #f5f6f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
   .nav-item::first-letter { font-size: 16px; }
   .main { padding: 14px; }
 }
+
+.perm-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: #f5f6f7;
+  color: #8f959e;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+.perm-toggle:hover { transform: scale(1.08); }
+.perm-toggle.on { background: #e8ffea; border-color: #b7eb8f; color: var(--success); }
+.perm-toggle.off { background: #f5f6f7; border-color: var(--border); color: #8f959e; }
+.perm-toggle.disabled { cursor: default; opacity: 0.85; }
