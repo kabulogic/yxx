@@ -663,3 +663,11 @@
 - 后端仍使用 `permission_grants` 实现：开关打开时写 `dataset` + `actions=["read","analyze"]` + `team_scope_mode="owned"`；关闭时删除对应授权。旧版 `/permissions` 接口保留兼容。
 - 前端接口：`GET/PUT /api/admin/users/{user_id}/sensitive-permissions`。
 - 总监仍拥有全部权限，`audit`/`config` 不开放给运营。
+
+
+### 11.3 权限总览布局（2026-12-22）
+
+- 权限管理页顶部显示 4 个指标：运营人数、已开通业绩与财务人数、已开通粉丝明细人数、已开通扶持与审批人数。
+- 下方直接列出全部运营：姓名、负责团、飞书绑定状态、三类敏感权限的“已开通/未开通”标签、配置权限按钮。
+- 点击【配置权限】弹出三个开关的弹窗，保存后刷新总览；运营本人只能看到自己的只读权限视图。
+- 新增接口：`GET /api/admin/sensitive-permissions`。

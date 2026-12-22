@@ -582,6 +582,13 @@ async def test_sensitive_permissions_switches(tmp_path) -> None:
         assert updated.json()["permissions"] == {
             "performance": True, "fans": False, "anchor_support": True,
         }
+        overview = await director.get("/api/admin/sensitive-permissions")
+        assert overview.status_code == 200
+        row = next(item for item in overview.json()["operators"] if item["user_id"] == operator["user_id"])
+        assert row["permissions"] == {
+            "performance": True, "fans": False, "anchor_support": True,
+        }
+        assert row["managed_teams"][0]["team_id"] == team["team_id"]
 
     with factory() as session:
         user = session.get(UserModel, ("tenant-d", operator["user_id"]))

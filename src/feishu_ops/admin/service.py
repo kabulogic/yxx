@@ -1850,3 +1850,37 @@ def set_sensitive_permissions(
         "role": target.role,
         "permissions": sensitive_permission_state(session, target),
     }
+
+
+def list_operator_sensitive_permissions(session: Session, tenant_key: str) -> list[dict[str, Any]]:
+    users = session.scalars(
+        select(UserModel).where(
+            UserModel.tenant_key == tenant_key,
+            UserModel.role == "operator",
+        ).order_by(UserModel.created_at)
+    ).all()
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+    ).all()
+    grants = session.scalars(
+        select(PermissionGrantModel).where(
+            PermissionGrantModel.tenant_key == tenant_key,
+            PermissionGrantModel.subject_type == "user",
+            PermissionGrantModel.dataset.in_(list(SENSITIVE_DATASETS)),
+            PermissionGrantModel.active.is_(True),
+        )
+    ).all()
+    result: list[dict[str, Any]] = []
+    for user in users:
+        item = _user_to_dict(user, list(teams))
+        item["permissions"] = {
+            dataset: any(
+                grant.subject_id == user.user_id
+                and grant.dataset == dataset
+                and "read" in (grant.actions or [])
+                for grant in grants
+            )
+            for dataset in SENSITIVE_DATASETS
+        }
+        result.append(item)
+    return result

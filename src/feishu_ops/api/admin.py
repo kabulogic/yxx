@@ -630,6 +630,16 @@ def create_admin_router(
             "team_scope_modes": sorted(service.TEAM_SCOPE_MODES),
         }
 
+    @admin_router.get("/sensitive-permissions")
+    def admin_list_sensitive_permissions(
+        session: Session = Depends(db_session),
+        user: UserModel = Depends(current_user),
+    ) -> dict[str, Any]:
+        items = service.list_operator_sensitive_permissions(session, user.tenant_key)
+        if user.role != "director":
+            items = [item for item in items if item["user_id"] == user.user_id]
+        return {"operators": items, "labels": service.SENSITIVE_DATASETS}
+
     @admin_router.get("/users/{user_id}/sensitive-permissions")
     def admin_sensitive_permissions(
         user_id: str,
