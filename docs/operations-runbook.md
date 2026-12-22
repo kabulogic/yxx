@@ -157,7 +157,9 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
   ```
 - 更新后启动：`docker compose up -d api admin-proxy`。
 
-## 运营 Skill 2.0（数据库迁移 0007）
+## 运营 Skill 2.0（数据库迁移 0007/0008）
+
+迁移 `0008_widen_artifact_ids` 将运营表的 `artifact_id`/`source_artifact_id` 扩到 128 字符，避免 ZIP 归档生成的 `artifact-<sha256>`（73 字符）写库失败。
 
 迁移 `0007_operations_skills` 新增以下正式事实表，并在 CSV/XLSX/截图上传流程中自动落库：
 

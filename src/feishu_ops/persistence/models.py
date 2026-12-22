@@ -375,7 +375,7 @@ class AnchorPerformanceDailyModel(Base):
     live_hours: Mapped[float | None] = mapped_column(Numeric(6, 2), nullable=True)
     wave: Mapped[int] = mapped_column(BigInteger, default=0)
     remark: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    source_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_artifact_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
@@ -460,7 +460,7 @@ class DailySessionListModel(Base):
     acu: Mapped[int | None] = mapped_column(nullable=True)
     comment_users: Mapped[int] = mapped_column(default=0)
     like_count: Mapped[int] = mapped_column(BigInteger, default=0)
-    source_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_artifact_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
@@ -500,7 +500,7 @@ class SessionTrafficDetailModel(Base):
     share_count: Mapped[int] = mapped_column(default=0)
     join_fan_club_users: Mapped[int] = mapped_column(default=0)
     compare_last_7_sessions: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    source_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_artifact_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     confidence: Mapped[float | None] = mapped_column(Numeric(4, 3), nullable=True)
     confirmed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -543,7 +543,7 @@ class FanIngestStagingModel(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_key: Mapped[str] = mapped_column(String(64))
     team_id: Mapped[str] = mapped_column(String(64))
-    artifact_id: Mapped[str] = mapped_column(String(64))
+    artifact_id: Mapped[str] = mapped_column(String(128))
     session_id: Mapped[str] = mapped_column(String(128))
     session_date: Mapped[date] = mapped_column(Date)
     source_tab: Mapped[str] = mapped_column(String(16))
@@ -576,7 +576,7 @@ class _FanLogFields:
     team_id: Mapped[str] = mapped_column(String(64))
     session_id: Mapped[str] = mapped_column(String(128))
     session_date: Mapped[date] = mapped_column(Date)
-    artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    artifact_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     source_tab: Mapped[str] = mapped_column(String(16))
     fan_uid: Mapped[str | None] = mapped_column(String(36), nullable=True)
     rank_no: Mapped[int] = mapped_column(default=0)
@@ -637,6 +637,6 @@ class PerformanceDailySummaryModel(Base):
     remark_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
     guarantee_target_wave: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     risk_level: Mapped[str] = mapped_column(String(8), default="green")
-    source_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_artifact_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)

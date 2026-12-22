@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ from feishu_ops.application.chat_data import answer_chat
 from feishu_ops.application.pi_business import delivery_id
 from feishu_ops.application.pi_context import event_order, select_team
 from feishu_ops.config import get_settings
+from feishu_ops.delivery.cards import render_error_card
 from feishu_ops.delivery.pi_cards import (
     actions_for,
     anchor_approval_card,
@@ -30,6 +32,8 @@ from feishu_ops.persistence.models import PiDeliveryModel, PiTeamModel, UserMode
 from feishu_ops.scheduler.pi_missing_submissions import send_missing_submissions
 from feishu_ops.skills.operations import compute_anchor_support_guard_for_all_teams
 from feishu_ops.workers.celery_app import celery_app
+
+logger = logging.getLogger(__name__)
 
 
 @celery_app.task(  # type: ignore[untyped-decorator]
@@ -70,12 +74,24 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
             )
             return
         if event.message_type in {"file", "image"}:
-            await AgentAttachmentService(
-                session_factory,
-                feishu_client,
-                pi,
-                settings.object_store_path,
-            ).handle(event)
+            try:
+                await AgentAttachmentService(
+                    session_factory,
+                    feishu_client,
+                    pi,
+                    settings.object_store_path,
+                ).handle(event)
+            except Exception:
+                logger.exception(
+                    "attachment processing failed message_id=%s", event.message_id,
+                )
+                await CardSender(feishu_client).send_for_message(
+                    event,
+                    render_error_card(
+                        "附件处理失败",
+                        "处理附件时出现异常，数据已回滚。请稍后重新上传，或拆分为更小的 ZIP 重试。",
+                    ),
+                )
             return
         if event.message_type not in {"text", "post"}:
             await CardSender(feishu_client).send_text_for_message(
