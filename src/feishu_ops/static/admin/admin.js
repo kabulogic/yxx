@@ -735,7 +735,6 @@ function anchorFormHtml(anchor) {
   return `
     ${formField('艺名', `<input id="anchor-stage" type="text" value="${esc(anchor ? anchor.stage_name : '')}" />`, true)}
     ${formField('真实姓名', `<input id="anchor-real" type="text" value="${esc(anchor ? anchor.real_name || '' : '')}" />`)}
-    ${formField('别名 / XLSX 列名（逗号分隔）', `<input id="anchor-aliases" type="text" value="${esc(anchor ? (anchor.aliases || []).join('，') : '')}" placeholder="苏星（沉星）" />`, false, '上传 XLSX 时用它自动匹配主播')}
     ${formField('状态', `<select id="anchor-status"><option value="trial"${!anchor || anchor.status === 'trial' ? ' selected' : ''}>试播</option><option value="active"${anchor && anchor.status === 'active' ? ' selected' : ''}>在播</option><option value="suspended"${anchor && anchor.status === 'suspended' ? ' selected' : ''}>停播</option><option value="terminated"${anchor && anchor.status === 'terminated' ? ' selected' : ''}>解约</option></select>`)}
   `;
 }
@@ -762,14 +761,13 @@ async function renderAnchors(main, tab = 'anchors') {
   const body = document.getElementById('anchor-tab-body');
   if (tab === 'anchors') {
     body.innerHTML = `<div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>艺名</th><th>真实姓名</th><th>别名 / XLSX 列名</th><th>所属团</th><th>状态</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
+      <thead><tr><th>艺名</th><th>真实姓名</th><th>所属团</th><th>状态</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
       <tbody>${anchors.length ? anchors.map((a) => `<tr>
         <td>${esc(a.stage_name)}</td><td>${esc(a.real_name || '—')}</td>
-        <td>${(a.aliases || []).map((x) => `<span class="chip">${esc(x)}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
         <td>${(a.teams || []).map((t) => `<span class="chip">${esc(t.name)}${t.first_live_date ? `（${esc(t.first_live_date)}）` : '（首播待补）'}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
         <td><span class="tag ${a.status === 'active' ? 'tag-green' : a.status === 'trial' ? 'tag-blue' : a.status === 'suspended' ? 'tag-orange' : 'tag-red'}">${a.status === 'active' ? '在播' : a.status === 'trial' ? '试播' : a.status === 'suspended' ? '停播' : '解约'}</span></td>
         ${canEdit ? `<td><button class="btn-link" data-edit-anchor="${esc(a.anchor_id)}">编辑</button></td>` : ''}
-      </tr>`).join('') : `<tr><td colspan="${canEdit ? 6 : 5}"><div class="empty">还没有主播</div></td></tr>`}</tbody></table></div></div>`;
+      </tr>`).join('') : `<tr><td colspan="${canEdit ? 5 : 4}"><div class="empty">还没有主播</div></td></tr>`}</tbody></table></div></div>`;
     if (canEdit) {
       document.getElementById('create-anchor-btn').addEventListener('click', () => openAnchorForm(null));
       body.querySelectorAll('[data-edit-anchor]').forEach((btn) => btn.addEventListener('click', () => openAnchorForm(anchors.find((a) => a.anchor_id === btn.dataset.editAnchor))));
@@ -786,7 +784,6 @@ async function renderAnchors(main, tab = 'anchors') {
         const payload = {
           stage_name: mask.querySelector('#anchor-stage').value.trim(),
           real_name: mask.querySelector('#anchor-real').value.trim() || null,
-          aliases: parseAliases(mask.querySelector('#anchor-aliases').value),
           status: mask.querySelector('#anchor-status').value,
         };
         try {
