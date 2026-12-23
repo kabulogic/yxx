@@ -12,6 +12,7 @@ from feishu_ops.application.operations_ingest import (
     ingest_anchor_performance,
     ingest_session_csv,
 )
+from feishu_ops.application.pi_context import GROUP_SELECTION_OPERATOR_ID, select_team
 from feishu_ops.persistence.models import (
     AnchorModel,
     AnchorPerformanceDailyModel,
@@ -21,6 +22,7 @@ from feishu_ops.persistence.models import (
     FanFirstGiftLogModel,
     FanIdentityMapModel,
     FanLikeRewardLogModel,
+    PiConversationModel,
     PiTeamModel,
     SessionTrafficDetailModel,
     TeamAnchorModel,
@@ -282,3 +284,75 @@ async def test_free_query_respects_team_permissions() -> None:
     answer = await answer_chat(sessions, Planner(), request, "Asia/Shanghai")
     assert "团A" in answer and "团B" not in answer
     assert "每日" not in answer
+
+
+async def test_group_query_uses_shared_team_binding_and_blocks_sensitive_data() -> None:
+    sessions = factory()
+    with sessions() as session:
+        session.add_all([
+            team_row("team-a", "团A"),
+            PiTeamModel(
+                tenant_key="tenant-1", team_id="team-b", name="团B", active=True,
+                owner_operator_id="usr-other",
+            ),
+            UserModel(
+                tenant_key="tenant-1", user_id="usr-op", name="运营",
+                role="operator", status="active", feishu_open_id="ou-op",
+            ),
+            UserModel(
+                tenant_key="tenant-1", user_id="usr-other", name="其他运营",
+                role="operator", status="active",
+            ),
+        ])
+        day = date(2026, 12, 18)
+        for team_id in ("team-a", "team-b"):
+            session.add(DailySessionListModel(
+                tenant_key="tenant-1", team_id=team_id, biz_date=day,
+                start_time=day, duration_sec=3600, exposure_users=10000,
+                enter_users=500, gift_users=10, comment_users=20, wave=1000,
+            ))
+        session.commit()
+
+    request = AgentRequest(
+        run_id="run-group", conversation_id="tenant-1:group:oc-group",
+        tenant_key="tenant-1", operator_id="ou-op", user_id="ou-op",
+        open_id="ou-op", union_id=None, chat_id="oc-group", chat_type="group",
+        message_id="msg-group", message="当前团队：团A", team_id=None,
+    )
+    with sessions() as session:
+        selection = select_team(session, request, "0000000000000001:msg-group")
+        assert selection is not None and selection.team_name == "团A"
+        session.commit()
+        row = session.scalars(select(PiConversationModel)).first()
+        assert row is not None
+        assert row.operator_id == GROUP_SELECTION_OPERATOR_ID
+        assert row.team_id == "team-a"
+
+    class Planner:
+        def __init__(self, query):
+            self.query = query
+
+        async def run(self, payload):
+            self.context = payload["chat_query_context"]
+            return {"data_query": self.query}
+
+    query_request = AgentRequest(
+        run_id="run-group-2", conversation_id="tenant-1:group:oc-group",
+        tenant_key="tenant-1", operator_id="ou-op", user_id="ou-op",
+        open_id="ou-op", union_id=None, chat_id="oc-group", chat_type="group",
+        message_id="msg-group-2", message="查场次", team_id=None,
+    )
+    planner = Planner({"dataset": "daily_sessions"})
+    answer = await answer_chat(sessions, planner, query_request, "Asia/Shanghai")
+    assert "团A" in answer and "团B" not in answer
+    assert planner.context["accessible_teams"] == ["团A"]
+
+    sensitive = await answer_chat(
+        sessions, Planner({"dataset": "fans"}), query_request, "Asia/Shanghai",
+    )
+    assert "敏感数据" in sensitive
+    other_team = await answer_chat(
+        sessions, Planner({"dataset": "daily_sessions", "team": "团B"}),
+        query_request, "Asia/Shanghai",
+    )
+    assert "群聊只能查询已绑定团队" in other_team

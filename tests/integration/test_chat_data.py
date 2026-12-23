@@ -89,4 +89,4 @@ async def test_chat_queries_read_current_team_and_remember_range() -> None:
     group = await answer_chat(
         sessions, pi, replace(request, chat_type="group"), "Asia/Shanghai",
     )
-    assert "请在与机器人的私聊中查询" in group
+    assert "请先在群里发送" in group

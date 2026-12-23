@@ -14,6 +14,7 @@ from feishu_ops.persistence.repositories import OperatorPermissionRepository
 from feishu_ops.tools.authorization import ToolAuthorization, ToolAuthorizationError, ToolContext
 
 TEAM_COMMAND = re.compile(r"(?:当前)?团队\s*[:：]\s*([^\r\n]{1,128})")
+GROUP_SELECTION_OPERATOR_ID = "__group__"
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,11 +24,18 @@ class TeamSelection:
     upload_groups: tuple[str, ...] = ()
 
 
+def _selection_operator_id(request: AgentRequest) -> str | None:
+    if request.chat_type == "p2p":
+        return request.operator_id
+    return GROUP_SELECTION_OPERATOR_ID if request.operator_id else None
+
+
 def conversation(session: Session, request: AgentRequest) -> PiConversationModel | None:
-    if not request.operator_id:
+    operator_id = _selection_operator_id(request)
+    if not operator_id:
         return None
     return session.get(PiConversationModel, (
-        request.tenant_key, request.operator_id, request.conversation_id,
+        request.tenant_key, operator_id, request.conversation_id,
     ))
 
 
@@ -55,8 +63,11 @@ def select_team(session: Session, request: AgentRequest, order: str) -> TeamSele
         ToolAuthorization(permissions).require(context, "artifact", "analyze")
     except ToolAuthorizationError:
         return TeamSelection("团队不可用，请核对团队名称或联系管理员。")
+    selection_operator_id = _selection_operator_id(request)
+    if not selection_operator_id:
+        return TeamSelection("无法确认飞书发送者身份。")
     values = {
-        "tenant_key": request.tenant_key, "operator_id": request.operator_id,
+        "tenant_key": request.tenant_key, "operator_id": selection_operator_id,
         "conversation_id": request.conversation_id, "team_id": team.team_id,
         "selection_order": order,
     }

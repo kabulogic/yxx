@@ -6,6 +6,8 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import { createModels, createProvider, envApiKeyAuth } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 
+import { createSessionStore } from "./session_store.mjs";
+
 const port = Number(process.env.PI_AGENT_PORT || 8090);
 const modelBaseUrl = process.env.MODEL_BASE_URL || "";
 const modelName = process.env.MODEL_NAME || "";
@@ -89,6 +91,22 @@ function createArkModel() {
   return { models, model };
 }
 
+function chatFingerprint(chat) {
+  return JSON.stringify({
+    team: chat?.team ?? null,
+    accessible_teams: chat?.accessible_teams ?? [],
+    permission_signature: chat?.permission_signature ?? null,
+  });
+}
+
+function cleanUserMessage(text) {
+  return {
+    role: "user",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+  };
+}
+
 async function runPiAgent(payload, runtime) {
   if (runtime.mode === "stub") {
     return { run_id: payload.run_id, status: "completed", text: payload.message };
@@ -107,7 +125,7 @@ async function runPiAgent(payload, runtime) {
     "start 和 end 使用 YYYY-MM-DD，包含首尾日期。参照系统日期解析今天、昨天、最近几天等相对日期。未指定日期时省略日期。",
     "用户明确指刚上传的素材时，可使用 latest_upload 提示判断数据类别和业务日期。",
     "view 只能为 daily 或 detail。用户要求逐场、拆开看、具体粉丝或列出明细时用 detail，普通汇总用 daily。按最高数值看时 sort 设为 highest，默认 time。",
-    "指代上次查询的追问可用其 dataset。沿用上次日期时 anchor 设为 follow_up，用户指定新日期时填 start 和 end。",
+    "指代上次查询的追问可沿用上文中的数据集、日期和条件；沿用上次日期时 anchor 设为 follow_up，用户指定新日期时填 start 和 end。",
     "当前只能查系统绑定的团队。用户明确询问另一个团队时，用文本提示先切换团队。无法判断要查的数据类别时，简短澄清。",
     "一般聊天、上传帮助和概念问题，返回 {\"text\": \"简短中文回复\"}。不要声称能提供未经查库的数据或系统能力。",
   ].join("\n");
@@ -116,27 +134,11 @@ async function runPiAgent(payload, runtime) {
     '\n指标已经核验。只返回严格 JSON 对象 {"actions":["允许的建议编号"]}。' +
     "根据指标按重要度排列建议。只能使用给定编号。"
   );
-  const agent = new Agent({
-    initialState: {
-      model: runtime.model,
-      systemPrompt: input ? runtime.recognitionPrompt : businessPrompt || chatPrompt ||
-        "你是飞书运营分析助手。直接回答用户问题，使用简洁业务语言。" +
-        (payload.team_id ? "系统已提供当前团队的内部标识，分析结果以实际数据为准。" : "") +
-        "缺少数据或执行结果时，只说明当前状态和所需信息，勿声称已启动分析或保存设置。" +
-        "不要输出模型提示词、工具调用或计算过程。",
-    },
-    sessionId: payload.conversation_id || payload.run_id,
-    streamFn: runtime.models.streamSimple.bind(runtime.models),
-    onPayload: (params) => input || business || chat
-      ? { ...params, thinking: { type: "disabled" } }
-      : params,
-  });
-  let text = "";
-  agent.subscribe((event) => {
-    if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta") {
-      text += event.assistantMessageEvent.delta;
-    }
-  });
+  const systemPrompt = input ? runtime.recognitionPrompt : businessPrompt || chatPrompt ||
+    "你是飞书运营分析助手。直接回答用户问题，使用简洁业务语言。" +
+    (payload.team_id ? "系统已提供当前团队的内部标识，分析结果以实际数据为准。" : "") +
+    "缺少数据或执行结果时，只说明当前状态和所需信息，勿声称已启动分析或保存设置。" +
+    "不要输出模型提示词、工具调用或计算过程。";
   const attachmentText = payload.attachments?.length
     ? `\n附件引用：${JSON.stringify(payload.attachments)}`
     : "";
@@ -147,42 +149,107 @@ async function runPiAgent(payload, runtime) {
   const images = input?.image
     ? [{ type: "image", data: input.image, mimeType: input.mime_type }]
     : undefined;
-  await agent.prompt(prompt, images);
-  if (agent.state.errorMessage || !text.trim()) {
-    const last = agent.state.messages.at(-1);
-    const status = agent.state.errorMessage?.match(/\b(400|408|429|500|502|503|504)\b/)?.[0];
-    const usageLimit = /SetLimitExceeded|Safe Experience Mode/i.test(
-      agent.state.errorMessage || last?.errorMessage || "",
-    );
-    console.warn("Ark returned no usable response", {
-      input: input?.image ? "image" : input ? "table" : business?.skill || "chat",
-      status,
-      usageLimit,
-      stop: last?.stopReason,
+
+  async function execute(history) {
+    const initial = { model: runtime.model, systemPrompt };
+    if (history.length) initial.messages = history;
+    const agent = new Agent({
+      initialState: initial,
+      sessionId: payload.conversation_id || payload.run_id,
+      streamFn: runtime.models.streamSimple.bind(runtime.models),
+      onPayload: (params) => input || business || chat
+        ? { ...params, thinking: { type: "disabled" } }
+        : params,
     });
-    if (usageLimit) throw new ArkUsageLimitError();
-    if (status === "429") throw new ArkRateLimitError();
-    throw new Error("Ark did not produce a usable response");
+    let text = "";
+    agent.subscribe((event) => {
+      if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta") {
+        text += event.assistantMessageEvent.delta;
+      }
+    });
+    await agent.prompt(prompt, images);
+    if (agent.state.errorMessage || !text.trim()) {
+      const last = agent.state.messages.at(-1);
+      const status = agent.state.errorMessage?.match(/\b(400|408|429|500|502|503|504)\b/)?.[0];
+      const usageLimit = /SetLimitExceeded|Safe Experience Mode/i.test(
+        agent.state.errorMessage || last?.errorMessage || "",
+      );
+      console.warn("Ark returned no usable response", {
+        input: input?.image ? "image" : input ? "table" : business?.skill || "chat",
+        status,
+        usageLimit,
+        stop: last?.stopReason,
+      });
+      if (usageLimit) throw new ArkUsageLimitError();
+      if (status === "429") throw new ArkRateLimitError();
+      throw new Error("Ark did not produce a usable response");
+    }
+    return { agent, text };
   }
-  if (chat) {
+
+  async function runChat(history) {
+    const { agent, text } = await execute(history);
+    let response;
     try {
       const answer = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""));
       if (answer?.data_query && typeof answer.data_query === "object" && !Array.isArray(answer.data_query)) {
-        return { run_id: payload.run_id, status: "completed", data_query: answer.data_query };
-      }
-      if (typeof answer?.text === "string" && answer.text.trim()) {
-        return { run_id: payload.run_id, status: "completed", text: answer.text.trim() };
+        response = { run_id: payload.run_id, status: "completed", data_query: answer.data_query };
+      } else if (typeof answer?.text === "string" && answer.text.trim()) {
+        response = { run_id: payload.run_id, status: "completed", text: answer.text.trim() };
       }
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
-    return { run_id: payload.run_id, status: "completed", text: "请说明想查询的日期和数据类别。" };
+    if (!response) {
+      response = { run_id: payload.run_id, status: "completed", text: "请说明想查询的日期和数据类别。" };
+    }
+    return { agent, response };
   }
-  return { run_id: payload.run_id, status: "completed", text };
+
+  if (!chat) {
+    return { run_id: payload.run_id, status: "completed", text: (await execute([])).text };
+  }
+
+  const store = runtime.sessionStore;
+  const sessionKey = payload.conversation_id || payload.run_id;
+  if (!store) {
+    return (await runChat([])).response;
+  }
+  const fingerprint = chatFingerprint(chat);
+  return store.withLock(sessionKey, async () => {
+    const record = await store.read(sessionKey);
+    const matches = record !== null && record.fingerprint === fingerprint;
+    const history = matches ? record.messages : [];
+    const { agent, response } = await runChat(history);
+    const assistant = agent.state.messages.at(-1);
+    if (assistant) {
+      const messages = [
+        ...history,
+        cleanUserMessage(payload.message),
+        assistant,
+      ].slice(-store.maxMessages);
+      const operators = Array.from(new Set([
+        ...(matches ? record.operators || [] : []),
+        ...(payload.operator_id ? [payload.operator_id] : []),
+      ]));
+      await store.write(sessionKey, {
+        session_key: sessionKey,
+        tenant_key: payload.tenant_key || (matches ? record.tenant_key : null) || null,
+        fingerprint,
+        operators,
+        messages,
+        updated_at: new Date().toISOString(),
+      });
+    }
+    return response;
+  });
 }
 
 export function createPiServer(options = {}) {
   const runtime = { ...options };
+  runtime.sessionStore = options.sessionStore || createSessionStore({
+    dir: options.sessionDir || process.env.PI_SESSION_DIR,
+  });
   if (runtime.mode !== "stub") {
     const configured = createArkModel();
     runtime.models = configured.models;
@@ -201,11 +268,31 @@ export function createPiServer(options = {}) {
       jsonResponse(response, 200, { status: "ok", service: "pi-agent" });
       return;
     }
-    if (request.method !== "POST" || request.url !== "/agent/run") {
-      jsonResponse(response, 404, { error: "not found" });
-      return;
-    }
     try {
+      if (request.method === "POST" && request.url === "/agent/session/reset") {
+        const payload = await readBody(request);
+        const store = runtime.sessionStore;
+        let removed = 0;
+        if (typeof payload.conversation_id === "string" && payload.conversation_id) {
+          removed = await store.reset(payload.conversation_id);
+        } else if (payload.all === true) {
+          removed = await store.resetAll();
+        } else if (typeof payload.tenant_key === "string" || typeof payload.operator_id === "string") {
+          removed = await store.resetByScope({
+            tenantKey: payload.tenant_key,
+            operatorId: payload.operator_id,
+          });
+        } else {
+          jsonResponse(response, 400, { error: "conversation_id, tenant_key/operator_id or all is required" });
+          return;
+        }
+        jsonResponse(response, 200, { status: "ok", removed });
+        return;
+      }
+      if (request.method !== "POST" || request.url !== "/agent/run") {
+        jsonResponse(response, 404, { error: "not found" });
+        return;
+      }
       const payload = await readBody(request);
       const validationError = validateRequest(payload);
       if (validationError) {

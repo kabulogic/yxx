@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from feishu_ops.admin.service import can as admin_can
+from feishu_ops.admin.service import sensitive_permission_state
 from feishu_ops.api.agent_runtime import PiAgentClient
 from feishu_ops.application.agent_requests import AgentRequest
 from feishu_ops.application.pi_business import (
@@ -82,12 +83,25 @@ async def answer_chat(
     if not request.operator_id:
         return "暂时无法确认发送人身份，请在飞书里重新发起私聊。"
     with sessions() as session:
-        team = _current_team(session, request) if request.chat_type == "p2p" else None
+        team = _current_team(session, request)
+        if request.chat_type != "p2p" and team is None:
+            return (
+                "请先在群里发送「当前团队：团队名」绑定查询团队。"
+                "群内仅支持查询该团队的非敏感数据，敏感或跨团查询请在私聊中提问。"
+            )
         prior = _previous_query(session, request) if team else None
+        accessible = _accessible_team_names(session, request)
+        if request.chat_type != "p2p" and team is not None:
+            accessible = [team.name] if team.name in accessible else []
+        user = _resolve_user(session, request)
         context = {
             "today": datetime.now(ZoneInfo(timezone)).date().isoformat(),
             "team": team.name if team else None,
-            "accessible_teams": _accessible_team_names(session, request),
+            "accessible_teams": accessible,
+            "permission_signature": {
+                "role": user.role if user else None,
+                "sensitive": sensitive_permission_state(session, user) if user else {},
+            },
             "previous_query": prior,
             "latest_upload": _latest_upload(session, request, team) if team else None,
         }
@@ -98,8 +112,6 @@ async def answer_chat(
         query = BusinessQuery.model_validate(result["data_query"])
     except ValidationError:
         return "请说明想查哪类数据和日期，例如「12 月 18 日每场进房人数」。"
-    if request.chat_type != "p2p":
-        return "请在与机器人的私聊中查询团队数据。"
     with sessions() as session:
         team = _current_team(session, request)
         return query_business_data(session, request, team, query, prior)
@@ -107,19 +119,25 @@ async def answer_chat(
 
 def _current_team(session: Session, request: AgentRequest) -> PiTeamModel | None:
     state = conversation(session, request)
-    if state is None or state.team_id != request.team_id:
+    if state is None:
+        return None
+    if request.chat_type == "p2p" and state.team_id != request.team_id:
         return None
     team = session.get(PiTeamModel, (request.tenant_key, state.team_id))
     return team if team and team.active else None
 
 
 def _previous_query(session: Session, request: AgentRequest) -> dict[str, Any] | None:
-    result = session.scalar(select(AgentRunModel.result_payload).where(
+    conditions = [
         AgentRunModel.tenant_key == request.tenant_key,
-        AgentRunModel.operator_id == request.operator_id,
         AgentRunModel.conversation_id == request.conversation_id,
         AgentRunModel.request_payload["team_id"].as_string() == request.team_id,
         AgentRunModel.result_payload["business_query"]["dataset"].as_string().is_not(None),
+    ]
+    if request.chat_type == "p2p":
+        conditions.append(AgentRunModel.operator_id == request.operator_id)
+    result = session.scalar(select(AgentRunModel.result_payload).where(
+        *conditions,
     ).order_by(AgentRunModel.id.desc()).limit(1))
     return (result or {}).get("business_query")
 
@@ -338,6 +356,11 @@ DATASET_PERMISSIONS: dict[str, tuple[str | None, tuple[str, ...]]] = {
     "funnel": ("sessions", ("sessions",)),
     "fan_retention": ("screenshots", ("fans", "traffic")),
 }
+ALL_TEAM_ALIASES = {"all", "*", "全部", "全部团", "所有", "所有团"}
+GROUP_FORBIDDEN_DATASETS = {
+    "performance", "first_gift", "engagement", "fans", "anchor_performance",
+    "performance_summary", "support", "reviews", "fan_retention",
+}
 
 
 def _resolve_user(session: Session, request: AgentRequest) -> UserModel | None:
@@ -428,7 +451,7 @@ def _resolve_target_teams(
     if not allowed:
         return []
     identifier = (query.team or "").strip()
-    if identifier.casefold() in {"all", "*", "全部", "全部团", "所有", "所有团"}:
+    if identifier.casefold() in ALL_TEAM_ALIASES:
         return allowed
     if identifier:
         target = identifier.casefold()
@@ -453,15 +476,26 @@ def query_business_data(
     session: Session, request: AgentRequest, team: PiTeamModel | None, query: BusinessQuery,
     prior: dict[str, Any] | None,
 ) -> str:
-    if request.chat_type != "p2p":
-        return "请在与机器人的私聊中查询团队数据。"
+    if request.chat_type != "p2p" and query.dataset in GROUP_FORBIDDEN_DATASETS:
+        return "群聊仅支持查询已绑定团队的非敏感数据；该数据属于敏感数据，请在私聊中查询。"
     allowed = _authorized_teams(session, request, query.dataset)
     if not allowed:
         if query.dataset in DATASETS:
             return f"当前账号没有「{DATASETS[query.dataset][2]}」的查询权限。"
         return "当前账号没有该数据的查询权限，或所选团队不在你的权限范围内。"
+    if request.chat_type != "p2p":
+        bound = _current_team(session, request)
+        if bound is None:
+            return "请先在群里发送「当前团队：团队名」绑定查询团队。"
+        if (query.team or "").strip().casefold() in ALL_TEAM_ALIASES:
+            return "群聊仅支持查询已绑定团队的数据，跨团查询请在私聊中提问。"
+        allowed = [team for team in allowed if team.team_id == bound.team_id]
+        if not allowed:
+            return "当前账号没有群绑定团队的查询权限，请在私聊查询或联系管理员开通。"
     targets = _resolve_target_teams(session, request, query, allowed)
     if not targets:
+        if request.chat_type != "p2p":
+            return "群聊只能查询已绑定团队，请确认团队名称，或到私聊查询其他团队。"
         return "没有找到你可查询的团队，请确认团队名称或先在飞书中选择当前团队。"
     if query.dataset in DATASETS:
         parts = []

@@ -183,3 +183,14 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 - 新版事实表：`daily_sessions` / `traffic_detail` / `fans` / `anchor_performance` / `performance_summary` / `support` / `reviews` / `anchors` / `team_profile`
 - 直接诊断：`funnel`（场次流量漏斗）、`fan_retention`（粉丝留存复盘）
 - `team` 可填团队名/别名，`"all"` 表示权限范围内所有团队；省略时优先当前团队。可查询团队会通过 `chat_query_context.accessible_teams` 提供给模型，但最终权限以后端校验为准。
+
+## Pi 会话记忆与群聊上下文（2026-12-23）
+
+- Pi 服务新增会话存储 `pi-agent-service/src/session_store.mjs`，聊天请求按 `conversation_id` 持久化到 `/data/pi-workspaces/sessions`（默认 TTL 7 天、最多保留 20 条消息）。
+- 会话键沿用现有 `conversation_id`：
+  - 私聊：`{tenant_key}:p2p:{operator_open_id}`
+  - 群聊：`{tenant_key}:group:{chat_id}`
+- 只有聊天查询请求（`chat_query_context`）读写会话历史；附件识别、业务分析保持无状态。
+- 每轮聊天上下文包含 `permission_signature`（角色 + 三个敏感开关）；Pi 保存的 `fingerprint` 包含当前团队、可查询团队和权限签名，三者任一变化会自动丢弃旧历史，避免权限变更或切换团队后继续使用旧上下文。
+- 群聊团队绑定单独存储：`pi_conversations` 使用 `operator_id="__group__"` 存放群维度当前团队；群内数据查询仅允许查询群绑定团队的非敏感数据集，敏感或跨团查询需在私聊进行。
+- 会话重置接口：`POST http://pi-agent:8090/agent/session/reset`，Body 支持 `{"conversation_id": "..."}`、`{"tenant_key": "...", "operator_id": "..."}` 或 `{"all": true}`。清空业务数据时可同时调用该接口清理会话历史。
