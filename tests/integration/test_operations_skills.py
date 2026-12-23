@@ -104,11 +104,11 @@ def test_anchor_xlsx_ingest_and_support_guard() -> None:
         session.add_all([
             AnchorModel(
                 tenant_key="tenant-1", anchor_id="anc-a", stage_name="沉星",
-                real_name="苏星", aliases=["苏星（沉星）"], status="active",
+                real_name="苏星", aliases=[], status="active",
             ),
             AnchorModel(
                 tenant_key="tenant-1", anchor_id="anc-b", stage_name="锦澄",
-                real_name="李威", aliases=["李威（锦澄）"], status="active",
+                real_name="李威", aliases=[], status="active",
             ),
         ])
         biz = date(2026, 12, 15)

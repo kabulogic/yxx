@@ -300,10 +300,9 @@ async function renderView() {
 
 // ---------------------------------------------------------------- dashboard
 async function renderDashboard(main) {
-  const [teams, anchors, pending, users] = await Promise.all([
+  const [teams, anchors, users] = await Promise.all([
     api('/api/admin/teams'),
     api('/api/admin/anchors'),
-    api('/api/admin/anchor-mappings/pending'),
     api('/api/admin/users').catch(() => []),
   ]);
   const unbound = users.filter((u) => !u.feishu_bound).length;
@@ -312,14 +311,12 @@ async function renderDashboard(main) {
     <div class="stat-grid">
       <div class="stat" data-go="teams"><div class="num">${teams.length}</div><div class="label">团队</div></div>
       <div class="stat" data-go="anchors"><div class="num">${anchors.length}</div><div class="label">主播</div></div>
-      <div class="stat" data-go="anchors"><div class="num">${pending.length}</div><div class="label">待确认映射</div></div>
       <div class="stat" data-go="${state.me.role === 'director' ? 'users' : 'permissions'}"><div class="num">${unbound}</div><div class="label">未绑定飞书用户</div></div>
     </div>
     <div class="card">
       <h3 style="margin-top:0">快捷操作</h3>
       <div class="actions">
         ${state.me.role === 'director' ? '<button class="btn" data-go="users">新增用户</button><button class="btn" data-go="teams">新增团队</button><button class="btn" data-go="anchors">新增主播</button>' : ''}
-        <button class="btn" data-go="anchors">处理待确认映射</button>
       </div>
     </div>`;
   main.querySelectorAll('[data-go]').forEach((el) => el.addEventListener('click', () => {
@@ -739,116 +736,49 @@ function anchorFormHtml(anchor) {
   `;
 }
 
-async function renderAnchors(main, tab = 'anchors') {
-  const [anchors, pending, teams] = await Promise.all([
-    api('/api/admin/anchors'),
-    api('/api/admin/anchor-mappings/pending').catch(() => []),
-    api('/api/admin/teams'),
-  ]);
+async function renderAnchors(main) {
+  const anchors = await api('/api/admin/anchors');
   state.anchors = anchors;
-  state.pending = pending;
   const canEdit = state.me.role === 'director';
-  const canConfirm = state.me.role === 'director';
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 主播管理</div><h2>主播管理</h2></div>
-      ${canEdit && tab === 'anchors' ? '<button class="btn btn-primary" id="create-anchor-btn">+ 新增主播</button>' : ''}</div>
-    <div class="tabs">
-      <button class="tab${tab === 'anchors' ? ' active' : ''}" data-tab="anchors">主播档案</button>
-      <button class="tab${tab === 'pending' ? ' active' : ''}" data-tab="pending">待确认映射${pending.length ? `（${pending.length}）` : ''}</button>
-    </div>
+      ${canEdit ? '<button class="btn btn-primary" id="create-anchor-btn">+ 新增主播</button>' : ''}</div>
     <div id="anchor-tab-body"></div>`;
-  main.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', () => renderAnchors(main, btn.dataset.tab)));
   const body = document.getElementById('anchor-tab-body');
-  if (tab === 'anchors') {
-    body.innerHTML = `<div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>艺名</th><th>真实姓名</th><th>所属团</th><th>状态</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
-      <tbody>${anchors.length ? anchors.map((a) => `<tr>
-        <td>${esc(a.stage_name)}</td><td>${esc(a.real_name || '—')}</td>
-        <td>${(a.teams || []).map((t) => `<span class="chip">${esc(t.name)}${t.first_live_date ? `（${esc(t.first_live_date)}）` : '（首播待补）'}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
-        <td><span class="tag ${a.status === 'active' ? 'tag-green' : a.status === 'trial' ? 'tag-blue' : a.status === 'suspended' ? 'tag-orange' : 'tag-red'}">${a.status === 'active' ? '在播' : a.status === 'trial' ? '试播' : a.status === 'suspended' ? '停播' : '解约'}</span></td>
-        ${canEdit ? `<td><button class="btn-link" data-edit-anchor="${esc(a.anchor_id)}">编辑</button></td>` : ''}
-      </tr>`).join('') : `<tr><td colspan="${canEdit ? 5 : 4}"><div class="empty">还没有主播</div></td></tr>`}</tbody></table></div></div>`;
-    if (canEdit) {
-      document.getElementById('create-anchor-btn').addEventListener('click', () => openAnchorForm(null));
-      body.querySelectorAll('[data-edit-anchor]').forEach((btn) => btn.addEventListener('click', () => openAnchorForm(anchors.find((a) => a.anchor_id === btn.dataset.editAnchor))));
-    }
-    function openAnchorForm(anchor) {
-      const mask = modal(`<div class="drawer-head"><h3>${anchor ? '编辑主播' : '新增主播'}</h3><button class="close-btn" data-close>×</button></div>
-        <form id="anchor-form" style="display:flex;flex-direction:column;height:100%">
-          <div class="drawer-body">${anchorFormHtml(anchor)}</div>
-          <div class="drawer-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
-        </form>`);
-      closeOn(mask, '[data-close]');
-      mask.querySelector('#anchor-form').addEventListener('submit', async (event) => {
-        event.preventDefault();
-        const payload = {
-          stage_name: mask.querySelector('#anchor-stage').value.trim(),
-          real_name: mask.querySelector('#anchor-real').value.trim() || null,
-          status: mask.querySelector('#anchor-status').value,
-        };
-        try {
-          if (anchor) await api(`/api/admin/anchors/${anchor.anchor_id}`, { method: 'PATCH', body: payload });
-          else await api('/api/admin/anchors', { method: 'POST', body: payload });
-          mask.remove();
-          toast('保存成功', 'success');
-          renderAnchors(main, 'anchors');
-        } catch (err) { toast(err.message, 'error'); }
-      });
-    }
-  } else {
-    body.innerHTML = `<div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>团</th><th>日期</th><th>原始列名</th><th>音浪</th><th>操作</th></tr></thead>
-      <tbody>${pending.length ? pending.map((p) => `<tr>
-        <td>${esc(p.team_name)}</td><td>${esc(p.biz_date)}</td><td>${esc(p.anchor_raw_name)}</td><td>${p.wave}</td>
-        <td><div class="actions">
-          <button class="btn-link" data-confirm-mapping="${p.id}">选择主播</button>
-          ${canEdit ? `<button class="btn-link" data-new-mapping="${p.id}">新建主播</button>` : ''}
-        </div></td></tr>`).join('') : '<tr><td colspan="5"><div class="empty">暂无待确认映射</div></td></tr>'}</tbody></table></div></div>`;
-    body.querySelectorAll('[data-confirm-mapping]').forEach((btn) => btn.addEventListener('click', () => {
-      const row = pending.find((p) => String(p.id) === btn.dataset.confirmMapping);
-      const mask = modal(`<h3>确认主播：${esc(row.anchor_raw_name)}</h3>
-        <form id="mapping-form">
-          ${formField('选择本团已有主播', `<select id="mapping-anchor">${options(anchors.map((a) => ({ value: a.anchor_id, label: `${a.stage_name}${a.real_name ? `（${a.real_name}）` : ''}` })), '', '请选择主播')}</select>`, true, '确认后会回填历史记录并把列名加入主播别名')}
-          <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">确认映射</button></div>
-        </form>`, true);
-      closeOn(mask, '[data-close]');
-      mask.querySelector('#mapping-form').addEventListener('submit', async (event) => {
-        event.preventDefault();
-        try {
-          await api('/api/admin/anchor-mappings/confirm', { method: 'POST', body: {
-            team_id: row.team_id, anchor_raw_name: row.anchor_raw_name, anchor_id: mask.querySelector('#mapping-anchor').value,
-          }});
-          mask.remove();
-          toast('映射已确认', 'success');
-          renderAnchors(main, 'pending');
-        } catch (err) { toast(err.message, 'error'); }
-      });
-    }));
-    body.querySelectorAll('[data-new-mapping]').forEach((btn) => btn.addEventListener('click', () => {
-      const row = pending.find((p) => String(p.id) === btn.dataset.newMapping);
-      const mask = modal(`<h3>新建主播并映射</h3>
-        <form id="mapping-new-form">
-          ${formField('艺名', '<input id="map-stage" type="text" />', true)}
-          ${formField('真实姓名', '<input id="map-real" type="text" />')}
-          ${formField('表格列名', `<input type="text" value="${esc(row.anchor_raw_name)}" disabled />`)}
-          <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">创建并映射</button></div>
-        </form>`, true);
-      closeOn(mask, '[data-close]');
-      mask.querySelector('#mapping-new-form').addEventListener('submit', async (event) => {
-        event.preventDefault();
-        try {
-          await api('/api/admin/anchor-mappings/new-anchor', { method: 'POST', body: {
-            team_id: row.team_id,
-            anchor_raw_name: row.anchor_raw_name,
-            stage_name: mask.querySelector('#map-stage').value.trim(),
-            real_name: mask.querySelector('#map-real').value.trim() || null,
-          }});
-          mask.remove();
-          toast('已新建并映射', 'success');
-          renderAnchors(main, 'pending');
-        } catch (err) { toast(err.message, 'error'); }
-      });
-    }));
+  body.innerHTML = `<div class="card"><div class="table-wrap"><table>
+    <thead><tr><th>艺名</th><th>真实姓名</th><th>所属团</th><th>状态</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
+    <tbody>${anchors.length ? anchors.map((a) => `<tr>
+      <td>${esc(a.stage_name)}</td><td>${esc(a.real_name || '—')}</td>
+      <td>${(a.teams || []).map((t) => `<span class="chip">${esc(t.name)}${t.first_live_date ? `（${esc(t.first_live_date)}）` : '（首播待补）'}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
+      <td><span class="tag ${a.status === 'active' ? 'tag-green' : a.status === 'trial' ? 'tag-blue' : a.status === 'suspended' ? 'tag-orange' : 'tag-red'}">${a.status === 'active' ? '在播' : a.status === 'trial' ? '试播' : a.status === 'suspended' ? '停播' : '解约'}</span></td>
+      ${canEdit ? `<td><button class="btn-link" data-edit-anchor="${esc(a.anchor_id)}">编辑</button></td>` : ''}
+    </tr>`).join('') : `<tr><td colspan="${canEdit ? 5 : 4}"><div class="empty">还没有主播</div></td></tr>`}</tbody></table></div></div>`;
+  if (canEdit) {
+    document.getElementById('create-anchor-btn').addEventListener('click', () => openAnchorForm(null));
+    body.querySelectorAll('[data-edit-anchor]').forEach((btn) => btn.addEventListener('click', () => openAnchorForm(anchors.find((a) => a.anchor_id === btn.dataset.editAnchor))));
+  }
+  function openAnchorForm(anchor) {
+    const mask = modal(`<div class="drawer-head"><h3>${anchor ? '编辑主播' : '新增主播'}</h3><button class="close-btn" data-close>×</button></div>
+      <form id="anchor-form" style="display:flex;flex-direction:column;height:100%">
+        <div class="drawer-body">${anchorFormHtml(anchor)}</div>
+        <div class="drawer-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
+      </form>`);
+    closeOn(mask, '[data-close]');
+    mask.querySelector('#anchor-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const payload = {
+        stage_name: mask.querySelector('#anchor-stage').value.trim(),
+        real_name: mask.querySelector('#anchor-real').value.trim() || null,
+        status: mask.querySelector('#anchor-status').value,
+      };
+      try {
+        if (anchor) await api(`/api/admin/anchors/${anchor.anchor_id}`, { method: 'PATCH', body: payload });
+        else await api('/api/admin/anchors', { method: 'POST', body: payload });
+        mask.remove();
+        toast('保存成功', 'success');
+        renderAnchors(main);
+      } catch (err) { toast(err.message, 'error'); }
+    });
   }
 }
 

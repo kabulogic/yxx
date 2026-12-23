@@ -249,6 +249,13 @@ def _team_anchor_lookup(session: Session, tenant_key: str) -> dict[str, str | No
     lookup: dict[str, list[str]] = {}
     for anchor in anchors:
         names = [anchor.stage_name, anchor.real_name or "", *(anchor.aliases or [])]
+        if anchor.real_name and anchor.stage_name:
+            names.extend([
+                f"{anchor.real_name}（{anchor.stage_name}）",
+                f"{anchor.real_name}({anchor.stage_name})",
+                f"{anchor.stage_name}（{anchor.real_name}）",
+                f"{anchor.stage_name}({anchor.real_name})",
+            ])
         for name in names:
             key = _normalize_name(name)
             if not key:
