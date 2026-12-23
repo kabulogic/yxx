@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -130,7 +130,7 @@ def check_pi_missing_submissions_task(task: Any, business_date: str | None = Non
     settings = get_settings()
     day = date.fromisoformat(business_date) if business_date else datetime.now(
         ZoneInfo(settings.timezone),
-    ).date()
+    ).date() - timedelta(days=1)
     engine = create_database_engine(settings.database_url)
 
     async def process() -> int:

@@ -16,9 +16,9 @@ celery_app.conf.update(
     timezone=settings.timezone,
     enable_utc=True,
     beat_schedule={
-        "pi-missing-submissions-at-20": {
+        "pi-missing-submissions-at-9": {
             "task": "feishu_ops.check_pi_missing_submissions",
-            "schedule": crontab(hour=20, minute=0),
+            "schedule": crontab(hour=9, minute=0),
         },
         "pi-anchor-support-guard-at-9": {
             "task": "feishu_ops.run_anchor_support_guard",

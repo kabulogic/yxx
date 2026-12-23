@@ -162,6 +162,7 @@ async def test_three_pi_skills_and_20h_reminder(tmp_path):
     assert await send_missing_submissions(sessions, feishu, DAY) == 1
     assert await send_missing_submissions(sessions, feishu, DAY) == 0
     assert feishu.messages[-1][:2] == ("chat_id", "oc-private")
+    assert "09:00 运营缺报" in json.dumps(feishu.messages[-1][2], ensure_ascii=False)
     assert "首次送礼" in json.dumps(feishu.messages[-1][2], ensure_ascii=False)
     assert "业绩表" not in json.dumps(feishu.messages[-1][2], ensure_ascii=False)
     await upload(34, "today-first.png", png + b"first", {

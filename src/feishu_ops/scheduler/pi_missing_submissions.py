@@ -64,7 +64,7 @@ async def send_missing_submissions(
                 for group, types in sorted(missing.items()):
                     labels = "、".join(ARTIFACT_LABELS[kind] for kind in types)
                     lines.append(f"- **{GROUP_LABELS[group]}**　待提交 {labels}")
-                card = _card("20:00 运营缺报", lines)
+                card = _card("09:00 运营缺报", lines)
                 card["header"]["template"] = "orange"
                 delivery.message_id = await feishu.send_message(
                     receive_type, recipient, card, idempotency_key=key,

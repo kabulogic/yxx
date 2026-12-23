@@ -80,7 +80,7 @@ mypy src
 
 ## 定时报告
 
-Celery Beat 按 `TIMEZONE=Asia/Shanghai` 每天 20:00 检查各启用团队当日的业绩表、场次列表和同场三类截图。按团队、日期和缺项去重，通过各团队配置的总监或管理群发送缺报卡片。有明确补报需求时，可向 `feishu_ops.check_pi_missing_submissions` 任务传入 `YYYY-MM-DD` 重查。
+Celery Beat 按 `TIMEZONE=Asia/Shanghai` 每天早上 09:00 检查各启用团队前一日的业绩表、场次列表和同场三类截图。按团队、日期和缺项去重，通过各团队配置的总监或管理群发送缺报卡片。有明确补报需求时，可向 `feishu_ops.check_pi_missing_submissions` 任务传入 `YYYY-MM-DD` 重查。
 
 迁移前的素材识别记录可用于查看来源。用于分析和缺报校验的业务数据需通过 Pi 归档并确认团队和业务日期。首轮上线可补传同团队近三天的场次和首次送礼素材。粉丝截图的稳定身份、打赏数值、历史覆盖或列表完整性不足时，卡片会标记返场复送率待确认。
 
