@@ -816,7 +816,8 @@ def _operations_query(
         user_names = {user.user_id: user.name for user in users}
         return "\n".join([
             f"{team.name} · 负责人 {user_names.get(team.owner_operator_id or '', team.owner_operator_id or '未分配')} · "
-            f"别名 {', '.join(team.aliases or []) or '无'} · {'启用' if team.active else '停用'}"
+            f"直播间 {team.live_room or '未填写'} · 班次 {team.shift or '未填写'} · "
+            f"{'启用' if team.active else '停用'}"
             for team in teams
         ])
 

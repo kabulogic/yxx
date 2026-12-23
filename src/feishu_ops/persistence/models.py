@@ -220,6 +220,8 @@ class PiTeamModel(Base):
     tenant_key: Mapped[str] = mapped_column(String(128), primary_key=True)
     team_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     name: Mapped[str] = mapped_column(String(128))
+    live_room: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    shift: Mapped[str | None] = mapped_column(String(64), nullable=True)
     active: Mapped[bool] = mapped_column(default=True)
     guarantee_sound_waves: Mapped[int | None] = mapped_column(nullable=True)
     reminder_operator_id: Mapped[str | None] = mapped_column(String(128), nullable=True)

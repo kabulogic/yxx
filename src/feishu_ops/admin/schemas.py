@@ -46,6 +46,8 @@ class UserUpdateRequest(StrictModel):
 
 class TeamCreateRequest(StrictModel):
     name: str = Field(min_length=1, max_length=128)
+    live_room: str | None = Field(default=None, max_length=128)
+    shift: str | None = Field(default=None, max_length=64)
     owner_operator_id: str = Field(min_length=1, max_length=64)
     aliases: list[str] = Field(default_factory=list)
     guarantee_sound_waves: int | None = None
@@ -55,6 +57,8 @@ class TeamCreateRequest(StrictModel):
 
 class TeamUpdateRequest(StrictModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
+    live_room: str | None = Field(default=None, max_length=128)
+    shift: str | None = Field(default=None, max_length=64)
     owner_operator_id: str | None = Field(default=None, min_length=1, max_length=64)
     aliases: list[str] | None = None
     guarantee_sound_waves: int | None = None

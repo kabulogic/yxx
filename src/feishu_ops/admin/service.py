@@ -275,6 +275,8 @@ def _team_to_dict(
     return {
         "team_id": team.team_id,
         "name": team.name,
+        "live_room": team.live_room,
+        "shift": team.shift,
         "aliases": list(team.aliases or []),
         "owner_operator_id": team.owner_operator_id,
         "owner_operator_name": owner_name,
@@ -875,6 +877,8 @@ def create_team(
         tenant_key=tenant_key,
         team_id=new_id("team"),
         name=name,
+        live_room=(payload.live_room or "").strip() or None,
+        shift=(payload.shift or "").strip() or None,
         active=bool(payload.active),
         guarantee_sound_waves=payload.guarantee_sound_waves,
         reminder_operator_id=None,
@@ -922,6 +926,12 @@ def update_team(
         team.aliases = _validate_team_name_and_aliases(
             session, tenant_key, team.name, payload.aliases, exclude_team_id=team.team_id,
         )
+    if "live_room" in fields_set:
+        before["live_room"] = team.live_room
+        team.live_room = (payload.live_room or "").strip() or None
+    if "shift" in fields_set:
+        before["shift"] = team.shift
+        team.shift = (payload.shift or "").strip() or None
     if "owner_operator_id" in fields_set and payload.owner_operator_id is not None:
         _validate_owner(session, tenant_key, payload.owner_operator_id)
         before["owner_operator_id"] = team.owner_operator_id

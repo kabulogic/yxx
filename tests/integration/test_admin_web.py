@@ -123,6 +123,8 @@ async def test_admin_web_full_flow(tmp_path) -> None:
             headers=auth_headers(csrf),
             json={
                 "name": "团1",
+                "live_room": "星光直播间",
+                "shift": "晚班",
                 "owner_operator_id": operator["user_id"],
                 "aliases": ["258-X", "半糖-X"],
             },
@@ -130,6 +132,8 @@ async def test_admin_web_full_flow(tmp_path) -> None:
         assert team_response.status_code == 200, team_response.text
         team = team_response.json()
         assert team["owner_operator_id"] == operator["user_id"]
+        assert team["live_room"] == "星光直播间"
+        assert team["shift"] == "晚班"
 
         anchor_response = await director_client.post(
             "/api/admin/anchors",
