@@ -587,16 +587,13 @@ async function renderTeamDetail(main) {
     <div class="card">
       <div class="stat-grid" style="margin-bottom:0">
         <div><div class="muted small">负责人</div><div>${esc(team.owner_operator_name || '未分配')}</div></div>
-        <div><div class="muted small">别名</div><div>${(team.aliases || []).map((a) => `<span class="chip">${esc(a)}</span>`).join(' ') || '—'}</div></div>
-        <div><div class="muted small">保底音浪</div><div>${team.guarantee_sound_waves == null ? '—' : team.guarantee_sound_waves}</div></div>
-        <div><div class="muted small">推送群</div><div class="mono">${esc(team.reminder_chat_id || '未绑定')}</div></div>
       </div>
     </div>
     <div class="card">
       <div class="page-head" style="margin-bottom:10px"><h3 style="margin:0">团内主播（${team.anchors.length}）</h3>
         ${canEdit ? '<button class="btn btn-primary btn-small" id="add-team-anchor-btn">+ 添加主播</button>' : ''}</div>
       <div class="table-wrap"><table>
-        <thead><tr><th>主播</th><th>首播日期</th><th>加入日期</th><th>离开日期</th><th>在团</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
+        <thead><tr><th>主播</th><th>首播日期</th><th>加入日期</th><th>停播/解约日期</th><th>在团</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
         <tbody>${team.anchors.length ? team.anchors.map((a) => `<tr>
           <td>${esc(a.stage_name)}${a.real_name ? `<span class="muted small">（${esc(a.real_name)}）</span>` : ''}</td>
           <td>${a.first_live_date ? esc(a.first_live_date) : '<span class="tag tag-orange">待补齐</span>'}</td>
@@ -670,7 +667,7 @@ async function renderTeamDetail(main) {
         <form id="ta-edit-form">
           ${formField('首播日期', `<input id="ta-first-live" type="date" value="${esc(anchor.first_live_date || '')}" />`)}
           ${formField('加入日期', `<input id="ta-joined" type="date" value="${esc(anchor.joined_at || '')}" />`)}
-          ${formField('离开日期', `<input id="ta-left" type="date" value="${esc(anchor.left_at || '')}" />`)}
+          ${formField('停播/解约日期', `<input id="ta-left" type="date" value="${esc(anchor.left_at || '')}" />`)}
           <div class="field"><label>是否在团</label><select id="ta-active"><option value="true"${anchor.is_active ? ' selected' : ''}>是</option><option value="false"${!anchor.is_active ? ' selected' : ''}>否</option></select></div>
           <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
         </form>`, true);
