@@ -97,8 +97,9 @@ async function renderLogin() {
   app.innerHTML = `
     <div class="login-page">
       <div class="login-card">
-        <h1>飞书运营后台</h1>
-        <div class="sub">公司、团队、主播与权限管理</div>
+        <img class="login-logo" src="/admin/static/logo-vertical.png" alt="Baby Show Media 宝宝秀传媒" />
+        <h1>运营管理后台</h1>
+        <div class="sub">宝宝秀传媒 · 团队与运营数据管理</div>
         ${notice}
         ${cfg.feishu_oauth ? `<a class="btn btn-primary" style="display:block;text-align:center;padding:10px" href="/api/auth/feishu/authorize">飞书授权登录</a>
           <div class="hint" style="margin-top:8px;color:#646a73;font-size:12px">${cfg.auto_provision
@@ -171,7 +172,7 @@ async function renderPlatform() {
   app.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand">飞书运营后台 · 平台管理</div>
+        <div class="brand"><img class="brand-logo" src="/admin/static/logo.png" alt="Baby Show Media 宝宝秀传媒" /><span class="brand-sub">平台管理</span></div>
         <div class="topbar-right"><span>${esc(state.me.username || '平台管理员')}</span><button class="btn btn-small" id="logout-btn">退出</button></div>
       </div>
       <div class="layout">
@@ -258,7 +259,7 @@ async function renderShell() {
   app.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand">飞书运营后台</div>
+        <div class="brand"><img class="brand-logo" src="/admin/static/logo.png" alt="Baby Show Media 宝宝秀传媒" /></div>
         <div class="topbar-right">
           <span>公司：<strong>${esc(state.me.tenant_name || state.me.tenant_key)}</strong></span>
           <span>${esc(state.me.name)}（${state.me.role === 'director' ? '总监' : '运营'}）</span>
@@ -272,7 +273,8 @@ async function renderShell() {
     </div>`;
   document.getElementById('logout-btn').addEventListener('click', logout);
   const sidebar = document.getElementById('sidebar');
-  sidebar.innerHTML = navItems().map(([key, label]) => `<button class="nav-item${state.view === key ? ' active' : ''}" data-view="${key}">${esc(label)}</button>`).join('');
+  sidebar.innerHTML = navItems().map(([key, label]) => `<button class="nav-item${state.view === key ? ' active' : ''}" data-view="${key}">${esc(label)}</button>`).join('')
+    + '<div class="sidebar-brand"><img src="/admin/static/logo-vertical.png" alt="Baby Show Media 宝宝秀传媒" /></div>';
   sidebar.querySelectorAll('.nav-item').forEach((btn) => btn.addEventListener('click', () => {
     state.view = btn.dataset.view;
     renderShell();

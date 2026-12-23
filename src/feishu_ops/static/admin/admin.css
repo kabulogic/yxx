@@ -1,7 +1,10 @@
 :root {
-  --primary: #3370ff;
-  --primary-hover: #245bdb;
-  --bg: #f5f6f7;
+  --primary: #0095e0;
+  --primary-hover: #007fc4;
+  --brand-green: #00d6a3;
+  --brand-cyan: #00b8d9;
+  --brand-blue: #00a8e8;
+  --bg: #f4f9fc;
   --card: #ffffff;
   --text: #1f2329;
   --muted: #646a73;
@@ -31,17 +34,32 @@ a { color: var(--primary); text-decoration: none; }
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(160deg, #eef4ff 0%, #f5f6f7 55%);
+  background:
+    radial-gradient(circle at 12% 18%, rgba(0, 214, 163, 0.22), transparent 38%),
+    radial-gradient(circle at 88% 80%, rgba(0, 168, 232, 0.22), transparent 40%),
+    linear-gradient(160deg, #eefbf8 0%, #f2f9ff 55%, #f7fbfd 100%);
 }
 .login-card {
+  position: relative;
   width: 420px;
   max-width: calc(100vw - 32px);
   background: var(--card);
-  border-radius: 12px;
-  box-shadow: 0 8px 28px rgba(31, 35, 41, 0.12);
-  padding: 32px;
+  border-radius: 14px;
+  box-shadow: 0 12px 36px rgba(0, 126, 170, 0.16);
+  padding: 28px 32px 32px;
+  overflow: hidden;
 }
-.login-card h1 { margin: 0 0 6px; font-size: 22px; text-align: center; }
+.login-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: linear-gradient(90deg, var(--brand-green), var(--brand-blue));
+}
+.login-logo { display: block; width: 190px; max-width: 100%; height: auto; margin: 0 auto 10px; }
+.login-card h1 { margin: 0 0 6px; font-size: 22px; text-align: center; color: #0b6fa4; }
 .login-card .sub { color: var(--muted); text-align: center; margin-bottom: 24px; }
 .login-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
 .login-section h3 { margin: 0 0 10px; font-size: 13px; color: var(--muted); font-weight: 500; }
@@ -50,9 +68,9 @@ a { color: var(--primary); text-decoration: none; }
 /* shell */
 .shell { min-height: 100vh; display: flex; flex-direction: column; }
 .topbar {
-  height: 56px;
-  background: var(--card);
-  border-bottom: 1px solid var(--border);
+  height: 64px;
+  background: linear-gradient(90deg, #ffffff 0%, #f3fbff 100%);
+  border-bottom: 1px solid #e2f2f9;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -61,16 +79,29 @@ a { color: var(--primary); text-decoration: none; }
   top: 0;
   z-index: 10;
 }
-.brand { font-size: 17px; font-weight: 600; color: var(--text); }
+.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: linear-gradient(90deg, var(--brand-green), var(--brand-blue));
+}
+.brand { display: flex; align-items: center; gap: 12px; font-size: 17px; font-weight: 600; color: var(--text); }
+.brand-logo { display: block; height: 40px; width: auto; }
+.brand-sub { font-size: 12px; font-weight: 500; color: #007fb8; background: rgba(0, 168, 232, 0.1); border-radius: 10px; padding: 3px 9px; }
 .topbar-right { display: flex; align-items: center; gap: 14px; color: var(--muted); }
 .topbar-right strong { color: var(--text); font-weight: 500; }
 .layout { flex: 1; display: flex; min-height: 0; }
 .sidebar {
   width: 190px;
   flex: 0 0 190px;
-  background: var(--card);
-  border-right: 1px solid var(--border);
+  background: linear-gradient(180deg, #ffffff 0%, #f2fbff 100%);
+  border-right: 1px solid #e2f2f9;
   padding: 12px 10px;
+  display: flex;
+  flex-direction: column;
 }
 .nav-item {
   display: block;
@@ -84,11 +115,18 @@ a { color: var(--primary); text-decoration: none; }
   cursor: pointer;
   margin-bottom: 2px;
 }
-.nav-item:hover { background: #f0f4ff; }
-.nav-item.active { background: #e8f1ff; color: var(--primary); font-weight: 600; }
+.nav-item:hover { background: #e9f8fd; }
+.nav-item.active {
+  background: linear-gradient(90deg, #e6f8ff, #e9fbf5);
+  color: #007fb8;
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--brand-cyan);
+}
+.sidebar-brand { margin-top: auto; padding: 18px 8px 6px; border-top: 1px solid rgba(0, 168, 232, 0.12); display: flex; justify-content: center; }
+.sidebar-brand img { display: block; width: 138px; height: auto; }
 .main { flex: 1; padding: 20px 24px 40px; min-width: 0; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-.page-head h2 { margin: 0; font-size: 18px; }
+.page-head h2 { margin: 0; font-size: 18px; color: #0b6fa4; }
 .breadcrumb { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 .card {
   background: var(--card);
@@ -111,8 +149,8 @@ a { color: var(--primary); text-decoration: none; }
   white-space: nowrap;
 }
 .btn:hover { border-color: #b6bcc4; }
-.btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
-.btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+.btn-primary { background: linear-gradient(135deg, #0095e0 0%, #00b8d9 100%); border-color: transparent; color: #fff; box-shadow: 0 2px 6px rgba(0, 149, 224, 0.2); }
+.btn-primary:hover { background: linear-gradient(135deg, #007fc4 0%, #009fc2 100%); border-color: transparent; }
 .btn-danger { color: var(--danger); border-color: #f9c9c7; }
 .btn-danger:hover { background: #fff1f0; }
 .btn-small { padding: 4px 9px; font-size: 12px; }
@@ -158,8 +196,11 @@ pre.detail { background: #f7f8fa; border-radius: 6px; padding: 12px; overflow: a
 
 /* dashboard */
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
-.stat { background: var(--card); border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow); cursor: pointer; }
-.stat .num { font-size: 26px; font-weight: 600; margin-bottom: 4px; }
+.stat { background: var(--card); border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow); cursor: pointer; border-top: 3px solid var(--brand-blue); }
+.stat:nth-child(2) { border-top-color: var(--brand-green); }
+.stat:nth-child(3) { border-top-color: var(--brand-cyan); }
+.stat:nth-child(4) { border-top-color: #7c8ccf; }
+.stat .num { font-size: 26px; font-weight: 600; margin-bottom: 4px; color: #0b6fa4; }
 .stat .label { color: var(--muted); font-size: 13px; }
 
 /* modal/drawer */
