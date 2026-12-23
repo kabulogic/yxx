@@ -302,12 +302,18 @@ async function renderView() {
 
 // ---------------------------------------------------------------- dashboard
 async function renderDashboard(main) {
-  const [teams, anchors, users] = await Promise.all([
+  const [teams, anchors, users, board] = await Promise.all([
     api('/api/admin/teams'),
     api('/api/admin/anchors'),
     api('/api/admin/users').catch(() => []),
+    api('/api/admin/dashboard'),
   ]);
   const unbound = users.filter((u) => !u.feishu_bound).length;
+  const performance = board.performance || [];
+  const alerts = board.alerts || [];
+  const missing = board.missing || { date: '', teams: [] };
+  const fmt = (value) => Number(value || 0).toLocaleString('zh-CN');
+  const levelClass = (level) => level === 'high' ? 'high' : level === 'medium' ? 'medium' : 'low';
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 工作台</div><h2>工作台</h2></div></div>
     <div class="stat-grid">
@@ -319,6 +325,44 @@ async function renderDashboard(main) {
       <h3 style="margin-top:0">快捷操作</h3>
       <div class="actions">
         ${state.me.role === 'director' ? '<button class="btn" data-go="users">新增用户</button><button class="btn" data-go="teams">新增团队</button><button class="btn" data-go="anchors">新增主播</button>' : ''}
+      </div>
+    </div>
+    <div class="dashboard-panels">
+      <div class="card dashboard-panel">
+        <div class="panel-head"><h3>所有团本月业绩汇总</h3><span class="panel-month">${esc(board.month || '')}</span></div>
+        <div class="panel-body panel-scroll">
+          ${performance.length ? performance.map((item) => {
+            const target = item.target_wave;
+            const pct = target ? Math.min(100, Math.round((item.total_wave / target) * 100)) : 0;
+            return `<div class="perf-row">
+              <div class="perf-meta"><span>${esc(item.team_name)}</span><strong>${fmt(item.total_wave)}</strong></div>
+              <div class="progress"><div style="width:${pct}%"></div></div>
+              <div class="muted small">${target ? `保底 ${fmt(target)} · 完成 ${pct}%` : '未设置保底'}</div>
+            </div>`;
+          }).join('') : '<div class="empty">暂无业绩数据或未开通业绩权限</div>'}
+        </div>
+      </div>
+      <div class="card dashboard-panel">
+        <div class="panel-head"><h3>预警信息栏</h3><span class="panel-count">${alerts.length}</span></div>
+        <div class="panel-body panel-scroll">
+          ${alerts.length ? alerts.map((item) => `<div class="alert-item">
+            <span class="alert-dot ${levelClass(item.level)}"></span>
+            <div class="alert-content">
+              <div class="alert-title">${esc(item.title)} <span class="muted small">${esc(item.team_name || '')}${item.anchor_name ? ' · ' + esc(item.anchor_name) : ''}</span></div>
+              <div class="muted small">${esc(item.detail || '')}</div>
+              <div class="muted small">${esc(item.date || '')}</div>
+            </div>
+          </div>`).join('') : '<div class="empty">暂无预警</div>'}
+        </div>
+      </div>
+      <div class="card dashboard-panel">
+        <div class="panel-head"><h3>缺报情况汇总</h3><span class="panel-month">${esc(missing.date || '')}</span></div>
+        <div class="panel-body panel-scroll">
+          ${(missing.teams || []).length ? missing.teams.map((team) => `<div class="missing-item">
+            <strong>${esc(team.team_name)}</strong>
+            <div class="missing-groups">${team.groups.map((group) => `<span class="tag tag-orange">${esc(group.label)}：${esc(group.types.join('、'))}</span>`).join(' ')}</div>
+          </div>`).join('') : '<div class="empty">昨日无缺报</div>'}
+        </div>
       </div>
     </div>`;
   main.querySelectorAll('[data-go]').forEach((el) => el.addEventListener('click', () => {

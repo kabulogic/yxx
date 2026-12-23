@@ -134,6 +134,12 @@ async def test_admin_web_full_flow(tmp_path) -> None:
         assert team["owner_operator_id"] == operator["user_id"]
         assert team["live_room"] == "星光直播间"
         assert team["shift"] == "晚班"
+        dashboard = await director_client.get("/api/admin/dashboard")
+        assert dashboard.status_code == 200, dashboard.text
+        board = dashboard.json()
+        assert set(board) >= {"month", "performance", "alerts", "missing"}
+        assert board["performance"][0]["team_name"] == "团1"
+        assert board["missing"]["teams"][0]["team_name"] == "团1"
 
         anchor_response = await director_client.post(
             "/api/admin/anchors",
@@ -267,7 +273,7 @@ async def test_admin_web_ui_and_owner_transfer(tmp_path) -> None:
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         page = await client.get("/admin/")
         assert page.status_code == 200
-        assert "飞书运营后台" in page.text
+        assert "宝宝秀传媒" in page.text
         script = await client.get("/admin/static/admin.js")
         assert script.status_code == 200
         assert "renderLogin" in script.text

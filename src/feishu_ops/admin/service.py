@@ -4,11 +4,11 @@ import hashlib
 import hmac
 import time
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, NoReturn
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from feishu_ops.admin.feishu import FeishuAdminClient
@@ -27,17 +27,26 @@ from feishu_ops.admin.schemas import (
     UserUpdateRequest,
 )
 from feishu_ops.admin.security import sign_payload
+from feishu_ops.application.pi_business import (
+    ARTIFACT_LABELS,
+    GROUP_LABELS,
+    submission_snapshot,
+)
 from feishu_ops.persistence.models import (
+    AlertModel,
     AnchorModel,
     AnchorPerformanceDailyModel,
     AuditLogModel,
+    PerformanceDailySummaryModel,
     PermissionGrantModel,
     PiTeamModel,
+    ReviewDecisionModel,
     SupportCycleModel,
     TeamAnchorModel,
     TenantModel,
     UserModel,
 )
+from feishu_ops.skills.operations import TIER_LABELS
 
 ROLES = frozenset({"director", "operator"})
 USER_STATUSES = frozenset({"active", "disabled"})
@@ -1894,3 +1903,156 @@ def list_operator_sensitive_permissions(session: Session, tenant_key: str) -> li
         }
         result.append(item)
     return result
+
+
+def dashboard_overview(
+    session: Session, user: UserModel, today: date,
+) -> dict[str, Any]:
+    tenant_key = user.tenant_key
+    accessible = set(accessible_team_ids(session, user))
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key).order_by(PiTeamModel.name)
+    ).all()
+    team_names = {team.team_id: team.name for team in teams}
+    anchors = session.scalars(
+        select(AnchorModel).where(AnchorModel.tenant_key == tenant_key)
+    ).all()
+    anchor_names = {anchor.anchor_id: anchor.stage_name for anchor in anchors}
+
+    month_start = today.replace(day=1)
+    if today.month == 12:
+        month_end = date(today.year + 1, 1, 1) - timedelta(days=1)
+    else:
+        month_end = date(today.year, today.month + 1, 1) - timedelta(days=1)
+    performance: list[dict[str, Any]] = []
+    for team in teams:
+        if team.team_id not in accessible:
+            continue
+        if not can(session, user, "performance", "read", team.team_id):
+            continue
+        total = session.scalar(
+            select(func.coalesce(func.sum(PerformanceDailySummaryModel.total_wave), 0)).where(
+                PerformanceDailySummaryModel.tenant_key == tenant_key,
+                PerformanceDailySummaryModel.team_id == team.team_id,
+                PerformanceDailySummaryModel.biz_date >= month_start,
+                PerformanceDailySummaryModel.biz_date <= month_end,
+            )
+        )
+        total_wave = int(total or 0)
+        target = team.guarantee_sound_waves
+        performance.append({
+            "team_id": team.team_id,
+            "team_name": team.name,
+            "total_wave": total_wave,
+            "target_wave": target,
+            "completion_rate": (total_wave / target) if target else None,
+        })
+
+    alerts: list[dict[str, Any]] = []
+    for cycle in session.scalars(
+        select(SupportCycleModel).where(
+            SupportCycleModel.tenant_key == tenant_key,
+            SupportCycleModel.status == "pending_approval",
+        ).order_by(SupportCycleModel.cycle_end.desc())
+    ).all():
+        if (
+            cycle.team_id not in accessible
+            or not can(session, user, "anchor_support", "read", cycle.team_id)
+        ):
+            continue
+        alerts.append({
+            "kind": "support_approval",
+            "level": "high",
+            "team_id": cycle.team_id,
+            "team_name": team_names.get(cycle.team_id, cycle.team_id),
+            "anchor_name": anchor_names.get(cycle.anchor_id, cycle.anchor_id),
+            "title": "扶持档位待审批",
+            "detail": (
+                f"第 {cycle.cycle_no} 周期 · "
+                f"{TIER_LABELS.get(cycle.tier, cycle.tier)} · "
+                f"{float(cycle.support_amount or 0):,.0f} 元 · "
+                f"音浪 {int(cycle.wave_total or 0):,}"
+            ),
+            "date": cycle.cycle_end.isoformat(),
+        })
+
+    seen_reviews: set[tuple[str, str, int]] = set()
+    for review in session.scalars(
+        select(ReviewDecisionModel).where(
+            ReviewDecisionModel.tenant_key == tenant_key,
+            ReviewDecisionModel.result == "elimination_hint",
+        ).order_by(ReviewDecisionModel.biz_date.desc())
+    ).all():
+        key = (review.team_id, review.anchor_id, review.window_day)
+        if key in seen_reviews:
+            continue
+        seen_reviews.add(key)
+        if (
+            review.team_id not in accessible
+            or not can(session, user, "anchor_support", "read", review.team_id)
+        ):
+            continue
+        alerts.append({
+            "kind": "review_elimination",
+            "level": "high",
+            "team_id": review.team_id,
+            "team_name": team_names.get(review.team_id, review.team_id),
+            "anchor_name": anchor_names.get(review.anchor_id, review.anchor_id),
+            "title": f"{review.window_day} 天研判淘汰提示",
+            "detail": review.reason or "近 7 日表现未达要求，请关注",
+            "date": review.biz_date.isoformat(),
+        })
+
+    if user.role == "director":
+        for alert in session.scalars(
+            select(AlertModel).where(AlertModel.status == "open").order_by(
+                AlertModel.created_at.desc()
+            ).limit(10)
+        ).all():
+            payload = alert.payload or {}
+            alerts.append({
+                "kind": "alert",
+                "level": alert.risk_level or "medium",
+                "team_id": None,
+                "team_name": "—",
+                "anchor_name": None,
+                "title": f"运营告警 · {alert.skill_name}",
+                "detail": str(
+                    payload.get("violation_type") or payload.get("reason")
+                    or payload.get("action") or alert.subject_id or "请及时复核"
+                ),
+                "date": alert.created_at.date().isoformat() if alert.created_at else "",
+            })
+    alerts.sort(key=lambda item: item.get("date") or "", reverse=True)
+    alerts.sort(key=lambda item: 0 if item["level"] == "high" else 1 if item["level"] == "medium" else 2)
+
+    missing_day = today - timedelta(days=1)
+    missing_teams: list[dict[str, Any]] = []
+    for team in teams:
+        if team.team_id not in accessible:
+            continue
+        if not can(session, user, "sessions", "read", team.team_id):
+            continue
+        required, _ = submission_snapshot(session, team, missing_day)
+        missing = {group: types for group, types in required.items() if types}
+        if not missing:
+            continue
+        missing_teams.append({
+            "team_id": team.team_id,
+            "team_name": team.name,
+            "groups": [
+                {
+                    "group": group,
+                    "label": GROUP_LABELS.get(group, group),
+                    "types": [ARTIFACT_LABELS.get(kind, kind) for kind in types],
+                }
+                for group, types in sorted(missing.items())
+            ],
+        })
+
+    return {
+        "month": f"{today.year}-{today.month:02d}",
+        "performance": performance,
+        "alerts": alerts[:30],
+        "missing": {"date": missing_day.isoformat(), "teams": missing_teams},
+    }

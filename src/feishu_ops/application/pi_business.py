@@ -106,9 +106,9 @@ def canonicalize(
     return None
 
 
-def update_submission(
-    session: Session, team: PiTeamModel, day: date, groups: set[str],
-) -> dict[str, list[str]]:
+def submission_snapshot(
+    session: Session, team: PiTeamModel, day: date,
+) -> tuple[dict[str, list[str]], list[ArtifactModel]]:
     artifacts = session.scalars(select(ArtifactModel).where(
         *_team_artifact_filters(team),
         ArtifactModel.business_date == day,
@@ -123,6 +123,13 @@ def update_submission(
         "sessions": [] if any(item.artifact_type == SESSIONS for item in artifacts) else [SESSIONS],
         "screenshots": sorted(SCREENSHOTS - best),
     }
+    return required, list(artifacts)
+
+
+def update_submission(
+    session: Session, team: PiTeamModel, day: date, groups: set[str],
+) -> dict[str, list[str]]:
+    required, artifacts = submission_snapshot(session, team, day)
     for group in groups:
         types = {"performance": PERFORMANCE, "sessions": {SESSIONS}, "screenshots": SCREENSHOTS}[group]
         key = delivery_id("submission", team.tenant_key, team.team_id, day, group)

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Generator
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
@@ -383,6 +385,14 @@ def create_admin_router(
         )
 
     # ---------------------------------------------------------------- users
+    @admin_router.get("/dashboard")
+    def admin_dashboard(
+        session: Session = Depends(db_session),
+        user: UserModel = Depends(current_user),
+    ) -> dict[str, Any]:
+        today = datetime.now(ZoneInfo(settings.timezone)).date()
+        return service.dashboard_overview(session, user, today)
+
     @admin_router.get("/users")
     def admin_users(
         session: Session = Depends(db_session),
