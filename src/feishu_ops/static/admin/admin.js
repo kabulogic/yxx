@@ -812,7 +812,7 @@ async function renderTeamDetail(main) {
 
 // ---------------------------------------------------------------- anchors
 function genderLabel(gender) {
-  return gender === 'male' ? '男' : gender === 'female' ? '女' : '未知';
+  return gender === 'male' ? '男' : gender === 'female' ? '女' : '—';
 }
 
 function anchorAvatarHtml(anchor) {
@@ -884,7 +884,7 @@ function anchorFormHtml(anchor) {
     </div>
     ${formField('艺名', `<input id="anchor-stage" type="text" value="${esc(anchor ? anchor.stage_name : '')}" />`, true)}
     ${formField('真实姓名', `<input id="anchor-real" type="text" value="${esc(anchor ? anchor.real_name || '' : '')}" />`)}
-    ${formField('性别', `<select id="anchor-gender"><option value="unknown"${gender === 'unknown' ? ' selected' : ''}>未知</option><option value="male"${gender === 'male' ? ' selected' : ''}>男</option><option value="female"${gender === 'female' ? ' selected' : ''}>女</option></select>`)}
+    ${formField('性别', `<select id="anchor-gender" required><option value=""${gender === 'unknown' ? ' selected' : ''} disabled>请选择</option><option value="male"${gender === 'male' ? ' selected' : ''}>男</option><option value="female"${gender === 'female' ? ' selected' : ''}>女</option></select>`)}
     ${formField('状态', `<select id="anchor-status"><option value="trial"${!anchor || anchor.status === 'trial' ? ' selected' : ''}>试播</option><option value="active"${anchor && anchor.status === 'active' ? ' selected' : ''}>在播</option><option value="suspended"${anchor && anchor.status === 'suspended' ? ' selected' : ''}>停播</option><option value="terminated"${anchor && anchor.status === 'terminated' ? ' selected' : ''}>解约</option></select>`)}
   `;
 }
@@ -957,10 +957,15 @@ async function renderAnchors(main) {
     });
     mask.querySelector('#anchor-form').addEventListener('submit', async (event) => {
       event.preventDefault();
+      const gender = mask.querySelector('#anchor-gender').value;
+      if (!gender) {
+        toast('请选择主播性别', 'error');
+        return;
+      }
       const payload = {
         stage_name: mask.querySelector('#anchor-stage').value.trim(),
         real_name: mask.querySelector('#anchor-real').value.trim() || null,
-        gender: mask.querySelector('#anchor-gender').value,
+        gender,
         status: mask.querySelector('#anchor-status').value,
       };
       if (photoData) payload.photo = photoData;
