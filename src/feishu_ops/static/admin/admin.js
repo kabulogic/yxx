@@ -821,22 +821,30 @@ function anchorFormHtml(anchor) {
   const gender = anchor ? (anchor.gender || 'unknown') : 'unknown';
   const preview = anchor && anchor.photo_url
     ? `<img src="${esc(anchor.photo_url)}" alt="${esc(anchor.stage_name || '')}" />`
-    : '<div class="anchor-avatar placeholder">照</div>';
+    : '<div class="anchor-avatar placeholder">＋</div>';
   return `
-    ${formField('艺名', `<input id="anchor-stage" type="text" value="${esc(anchor ? anchor.stage_name : '')}" />`, true)}
-    ${formField('真实姓名', `<input id="anchor-real" type="text" value="${esc(anchor ? anchor.real_name || '' : '')}" />`)}
-    ${formField('性别', `<select id="anchor-gender"><option value="unknown"${gender === 'unknown' ? ' selected' : ''}>未知</option><option value="male"${gender === 'male' ? ' selected' : ''}>男</option><option value="female"${gender === 'female' ? ' selected' : ''}>女</option></select>`)}
     <div class="field">
       <label>主播照片</label>
-      <div class="photo-editor">
-        <div class="anchor-photo-preview" id="anchor-photo-preview">${preview}</div>
+      <div class="photo-picker">
+        <div class="anchor-photo-preview photo-picker-box" id="anchor-photo-preview" role="button" tabindex="0" title="点击选择照片">
+          <div id="anchor-photo-content" class="photo-picker-content">${preview}</div>
+          <div class="photo-camera-overlay" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.2-2h4.6l1.2 2h2A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"></path>
+              <circle cx="12" cy="12.5" r="3.2"></circle>
+            </svg>
+          </div>
+        </div>
         <div class="photo-controls">
-          <input id="anchor-photo" type="file" accept="image/png,image/jpeg,image/webp" />
-          <div class="hint">支持 PNG/JPG/WebP，系统会自动压缩到 600px 内</div>
+          <input id="anchor-photo" class="photo-file-input" type="file" accept="image/png,image/jpeg,image/webp" />
+          <div class="hint">点击照片选择图片；支持 PNG/JPG/WebP，系统会自动压缩</div>
           <button type="button" class="btn-link" id="anchor-photo-remove">移除照片</button>
         </div>
       </div>
     </div>
+    ${formField('艺名', `<input id="anchor-stage" type="text" value="${esc(anchor ? anchor.stage_name : '')}" />`, true)}
+    ${formField('真实姓名', `<input id="anchor-real" type="text" value="${esc(anchor ? anchor.real_name || '' : '')}" />`)}
+    ${formField('性别', `<select id="anchor-gender"><option value="unknown"${gender === 'unknown' ? ' selected' : ''}>未知</option><option value="male"${gender === 'male' ? ' selected' : ''}>男</option><option value="female"${gender === 'female' ? ' selected' : ''}>女</option></select>`)}
     ${formField('状态', `<select id="anchor-status"><option value="trial"${!anchor || anchor.status === 'trial' ? ' selected' : ''}>试播</option><option value="active"${anchor && anchor.status === 'active' ? ' selected' : ''}>在播</option><option value="suspended"${anchor && anchor.status === 'suspended' ? ' selected' : ''}>停播</option><option value="terminated"${anchor && anchor.status === 'terminated' ? ' selected' : ''}>解约</option></select>`)}
   `;
 }
@@ -879,15 +887,23 @@ async function renderAnchors(main) {
       </form>`);
     closeOn(mask, '[data-close]');
     const photoInput = mask.querySelector('#anchor-photo');
-    const preview = mask.querySelector('#anchor-photo-preview');
+    const previewBox = mask.querySelector('#anchor-photo-preview');
+    const previewContent = mask.querySelector('#anchor-photo-content');
     const removeButton = mask.querySelector('#anchor-photo-remove');
+    previewBox.addEventListener('click', () => photoInput.click());
+    previewBox.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        photoInput.click();
+      }
+    });
     photoInput.addEventListener('change', async () => {
       const file = photoInput.files && photoInput.files[0];
       if (!file) return;
       try {
         photoData = await fileToPhotoData(file);
         removePhoto = false;
-        preview.innerHTML = `<img src="${esc(photoData)}" alt="主播照片预览" />`;
+        previewContent.innerHTML = `<img src="${esc(photoData)}" alt="主播照片预览" />`;
       } catch (err) {
         photoInput.value = '';
         toast(err.message, 'error');
@@ -897,7 +913,7 @@ async function renderAnchors(main) {
       photoData = null;
       removePhoto = true;
       photoInput.value = '';
-      preview.innerHTML = '<div class="anchor-avatar placeholder">照</div>';
+      previewContent.innerHTML = '<div class="anchor-avatar placeholder">＋</div>';
     });
     mask.querySelector('#anchor-form').addEventListener('submit', async (event) => {
       event.preventDefault();
