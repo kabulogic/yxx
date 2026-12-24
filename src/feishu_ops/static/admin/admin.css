@@ -398,22 +398,21 @@ code { background: #f5f6f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
 
 
 /* excel-like header filters */
-.col-head { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.filter-trigger {
+.col-head {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: #8f959e;
+  gap: 6px;
+  white-space: nowrap;
   cursor: pointer;
-  padding: 0;
+  user-select: none;
+  border-radius: 5px;
+  padding: 2px 5px;
+  margin: -2px -5px;
 }
-.filter-trigger:hover { background: #e6f5fb; color: #0095e0; }
-.filter-trigger.active { background: #dff4ff; color: #007fb8; }
+.col-head:hover { background: #eaf6fc; color: #007fb8; }
+.col-head.active { background: #dff4ff; color: #007fb8; }
+.filter-icon { display: inline-flex; align-items: center; color: #8f959e; }
+.col-head:hover .filter-icon, .col-head.active .filter-icon { color: #0095e0; }
 .filter-popover {
   position: fixed;
   z-index: 300;

@@ -1151,7 +1151,7 @@ async function renderAnchors(main) {
       || statusFilter.length || photoFilter.length || stageFilter.length || realFilter.length
       || genderFilter.length || teamFilter.length);
     const active = (key) => (filters[filterKeys[key]] || []).length > 0;
-    const filterHeader = (key, label) => `<th><div class="col-head"><span>${label}</span><button type="button" class="filter-trigger${active(key) ? ' active' : ''}" data-filter-trigger="${key}" title="筛选${label}"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 3h12l-4.5 5v4.2l-3 1.3V8z"></path></svg></button></div></th>`;
+    const filterHeader = (key, label) => `<th><div class="col-head${active(key) ? ' active' : ''}" data-filter-trigger="${key}" role="button" tabindex="0" title="点击筛选${label}"><span>${label}</span><span class="filter-icon"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 3h12l-4.5 5v4.2l-3 1.3V8z"></path></svg></span></div></th>`;
     tableWrap.innerHTML = `<table>
       <thead><tr>${filterHeader('photo', '照片')}${filterHeader('stage', '艺名')}${filterHeader('real', '真实姓名')}${filterHeader('gender', '性别')}${filterHeader('team', '所属团')}${filterHeader('status', '状态')}${canEdit ? '<th>操作</th>' : ''}</tr></thead>
       <tbody>${filtered.length ? filtered.map((a) => `<tr>
@@ -1162,10 +1162,18 @@ async function renderAnchors(main) {
         <td><span class="tag ${a.status === 'active' ? 'tag-green' : a.status === 'trial' ? 'tag-blue' : a.status === 'suspended' ? 'tag-orange' : 'tag-red'}">${a.status === 'active' ? '在播' : a.status === 'trial' ? '试播' : a.status === 'suspended' ? '停播' : '解约'}</span></td>
         ${canEdit ? `<td><button class="btn-link" data-edit-anchor="${esc(a.anchor_id)}">编辑</button></td>` : ''}
       </tr>`).join('') : `<tr><td colspan="${canEdit ? 7 : 6}"><div class="empty">${hasFilter ? '没有符合条件的主播' : '还没有主播'}</div></td></tr>`}</tbody></table>`;
-    tableWrap.querySelectorAll('[data-filter-trigger]').forEach((button) => button.addEventListener('click', (event) => {
-      event.stopPropagation();
-      openColumnFilter(button.dataset.filterTrigger, button);
-    }));
+    tableWrap.querySelectorAll('[data-filter-trigger]').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        openColumnFilter(button.dataset.filterTrigger, button);
+      });
+      button.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          openColumnFilter(button.dataset.filterTrigger, button);
+        }
+      });
+    });
     if (canEdit) {
       tableWrap.querySelectorAll('[data-edit-anchor]').forEach((btn) => btn.addEventListener('click', () => {
         openAnchorForm(anchors.find((a) => a.anchor_id === btn.dataset.editAnchor));
