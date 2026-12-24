@@ -173,7 +173,7 @@ async function renderPlatform() {
   app.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand"><img class="brand-logo" src="/admin/static/logo.png" alt="Baby Show Media 宝宝秀传媒" /><span class="brand-sub">平台管理</span></div>
+        <div class="brand"><img class="brand-logo" src="/admin/static/logo.png" alt="Baby Show Media 宝宝秀传媒" /><span class="brand-divider"></span><span class="brand-title">飞书运营后台</span><span class="brand-sub">平台管理</span></div>
         <div class="topbar-right"><span>${esc(state.me.username || '平台管理员')}</span><button class="btn btn-small" id="logout-btn">退出</button></div>
       </div>
       <div class="layout">
@@ -260,7 +260,7 @@ async function renderShell() {
   app.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand"><img class="brand-logo" src="/admin/static/logo.png" alt="Baby Show Media 宝宝秀传媒" /></div>
+        <div class="brand"><img class="brand-logo" src="/admin/static/logo.png" alt="Baby Show Media 宝宝秀传媒" /><span class="brand-divider"></span><span class="brand-title">飞书运营后台</span></div>
         <div class="topbar-right">
           <span>公司：<strong>${esc(state.me.tenant_name || state.me.tenant_key)}</strong></span>
           <span>${esc(state.me.name)}（${state.me.role === 'director' ? '总监' : '运营'}）</span>

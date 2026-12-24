@@ -90,6 +90,8 @@ a { color: var(--primary); text-decoration: none; }
 }
 .brand { display: flex; align-items: center; gap: 12px; font-size: 17px; font-weight: 600; color: var(--text); }
 .brand-logo { display: block; height: 40px; width: auto; }
+.brand-divider { width: 1px; height: 26px; background: linear-gradient(180deg, rgba(0, 214, 163, 0.5), rgba(0, 168, 232, 0.5)); }
+.brand-title { font-size: 16px; font-weight: 600; color: #0b6fa4; letter-spacing: 1px; white-space: nowrap; }
 .brand-sub { font-size: 12px; font-weight: 500; color: #007fb8; background: rgba(0, 168, 232, 0.1); border-radius: 10px; padding: 3px 9px; }
 .topbar-right { display: flex; align-items: center; gap: 14px; color: var(--muted); }
 .topbar-right strong { color: var(--text); font-weight: 500; }
