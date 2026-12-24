@@ -396,6 +396,36 @@ code { background: #f5f6f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
 .photo-picker-box:focus .photo-camera-overlay { opacity: 1; }
 .photo-file-input { display: none !important; }
 
-/* excel-like column filters */
-.filter-row th { background: #fbfdfe; padding: 6px 8px; }
-.filter-row select { width: 100%; min-width: 88px; padding: 4px 6px; font-size: 12px; }
+
+/* excel-like header filters */
+.col-head { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.filter-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #8f959e;
+  cursor: pointer;
+  padding: 0;
+}
+.filter-trigger:hover { background: #e6f5fb; color: #0095e0; }
+.filter-trigger.active { background: #dff4ff; color: #007fb8; }
+.filter-popover {
+  position: fixed;
+  z-index: 300;
+  width: 210px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(31, 35, 41, 0.16);
+  padding: 10px;
+}
+.filter-popover-title { font-size: 13px; font-weight: 600; color: #0b6fa4; padding-bottom: 6px; border-bottom: 1px solid #eef4f8; margin-bottom: 6px; }
+.filter-popover-options { max-height: 220px; overflow: auto; }
+.filter-popover-options label { display: flex; align-items: center; gap: 8px; padding: 5px 4px; cursor: pointer; font-size: 13px; color: var(--text); margin: 0; }
+.filter-popover-options input[type=checkbox] { width: 15px; height: 15px; margin: 0; }
+.filter-popover-foot { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #eef4f8; padding-top: 8px; margin-top: 6px; }

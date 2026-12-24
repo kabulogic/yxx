@@ -8,7 +8,7 @@ const state = {
   teams: [],
   anchors: [],
   pending: [],
-  anchorFilters: { stage: '', real: '', team: '', status: '', photo: '', hasStage: '', hasReal: '', gender: '', hasTeam: '' },
+  anchorFilters: { stage: '', real: '', team: '', status: [], photo: [], hasStage: [], hasReal: [], gender: [], hasTeam: [] },
   permissionsMeta: null,
   selectedUserId: null,
   selectedTeamId: null,
@@ -902,11 +902,22 @@ function anchorFormHtml(anchor) {
   `;
 }
 
+let anchorFilterPopover = null;
+let anchorFilterPopoverClose = null;
+
+function closeAnchorFilterPopover() {
+  if (anchorFilterPopover) { anchorFilterPopover.remove(); anchorFilterPopover = null; }
+  if (anchorFilterPopoverClose) {
+    document.removeEventListener('mousedown', anchorFilterPopoverClose);
+    anchorFilterPopoverClose = null;
+  }
+}
+
 async function renderAnchors(main) {
   const anchors = await api('/api/admin/anchors');
   state.anchors = anchors;
   const canEdit = state.me.role === 'director' || state.me.role === 'supervisor';
-  const filters = state.anchorFilters || { stage: '', real: '', team: '', status: '', photo: '', hasStage: '', hasReal: '', gender: '', hasTeam: '' };
+  const filters = state.anchorFilters || { stage: '', real: '', team: '', status: [], photo: [], hasStage: [], hasReal: [], gender: [], hasTeam: [] };
   const teamNames = [...new Set(anchors.flatMap((a) => (a.teams || []).map((t) => t.name)))].sort();
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 主播管理</div><h2>主播管理</h2></div>
@@ -1045,49 +1056,104 @@ async function renderAnchors(main) {
     });
   }
 
+  const filterKeys = {
+    photo: 'photo', stage: 'hasStage', real: 'hasReal', gender: 'gender', team: 'hasTeam', status: 'status',
+  };
+  const filterLabels = {
+    photo: '照片', stage: '艺名', real: '真实姓名', gender: '性别', team: '所属团', status: '状态',
+  };
+  function columnOptions(key) {
+    if (key === 'photo') return [['has', '有照片'], ['none', '无照片']];
+    if (key === 'stage') return [['has', '有艺名'], ['none', '无艺名']];
+    if (key === 'real') return [['has', '有真实姓名'], ['none', '无真实姓名']];
+    if (key === 'gender') return [['male', '男'], ['female', '女'], ['unknown', '未填写']];
+    if (key === 'team') {
+      return [['has', '有团'], ['none', '无团'], ...teamNames.map((name) => [`team:${name}`, name])];
+    }
+    if (key === 'status') return [['trial', '试播'], ['active', '在播'], ['suspended', '停播'], ['terminated', '解约']];
+    return [];
+  }
+  function openColumnFilter(key, trigger) {
+    closeAnchorFilterPopover();
+    const field = filterKeys[key];
+    const selected = filters[field] || [];
+    const popover = document.createElement('div');
+    popover.className = 'filter-popover';
+    popover.innerHTML = `<div class="filter-popover-title">筛选：${esc(filterLabels[key])}</div>
+      <div class="filter-popover-options">${columnOptions(key).map(([value, label]) => `<label><input type="checkbox" data-filter-value="${esc(value)}"${selected.includes(value) ? ' checked' : ''} /><span>${esc(label)}</span></label>`).join('')}</div>
+      <div class="filter-popover-foot"><button type="button" class="btn-link" data-filter-clear>清空</button><button type="button" class="btn btn-small btn-primary" data-filter-done>确定</button></div>`;
+    document.body.appendChild(popover);
+    const rect = trigger.getBoundingClientRect();
+    popover.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 230))}px`;
+    popover.style.top = `${rect.bottom + 6}px`;
+    anchorFilterPopover = popover;
+    const onMouseDown = (event) => {
+      if (anchorFilterPopover && !anchorFilterPopover.contains(event.target)) closeAnchorFilterPopover();
+    };
+    anchorFilterPopoverClose = onMouseDown;
+    document.addEventListener('mousedown', onMouseDown);
+    popover.querySelectorAll('input[data-filter-value]').forEach((checkbox) => checkbox.addEventListener('change', () => {
+      filters[field] = Array.from(popover.querySelectorAll('input[data-filter-value]:checked')).map((item) => item.value);
+      state.anchorFilters = { ...filters };
+      renderRows();
+    }));
+    popover.querySelector('[data-filter-clear]').addEventListener('click', () => {
+      filters[field] = [];
+      state.anchorFilters = { ...filters };
+      popover.querySelectorAll('input[data-filter-value]').forEach((item) => { item.checked = false; });
+      renderRows();
+    });
+    popover.querySelector('[data-filter-done]').addEventListener('click', closeAnchorFilterPopover);
+  }
+
   function renderRows() {
     const stage = (filters.stage || '').trim().toLowerCase();
     const real = (filters.real || '').trim().toLowerCase();
     const team = (filters.team || '').trim().toLowerCase();
-    const status = filters.status || '';
-    const photoFilter = filters.photo || '';
-    const stageFilter = filters.hasStage || '';
-    const realFilter = filters.hasReal || '';
-    const genderFilter = filters.gender || '';
-    const teamFilter = filters.hasTeam || '';
-    const teamOptions = [...new Set(anchors.flatMap((a) => (a.teams || []).map((t) => t.name)))].sort();
+    const statusFilter = filters.status || [];
+    const photoFilter = filters.photo || [];
+    const stageFilter = filters.hasStage || [];
+    const realFilter = filters.hasReal || [];
+    const genderFilter = filters.gender || [];
+    const teamFilter = filters.hasTeam || [];
     const filtered = anchors.filter((a) => {
       if (stage && !String(a.stage_name || '').toLowerCase().includes(stage)) return false;
       if (real && !String(a.real_name || '').toLowerCase().includes(real)) return false;
       if (team && !(a.teams || []).some((t) => String(t.name || '').toLowerCase().includes(team))) return false;
-      if (status && a.status !== status) return false;
-      if (photoFilter === 'has' && !a.photo_url) return false;
-      if (photoFilter === 'none' && a.photo_url) return false;
-      if (stageFilter === 'has' && !String(a.stage_name || '').trim()) return false;
-      if (stageFilter === 'none' && String(a.stage_name || '').trim()) return false;
-      if (realFilter === 'has' && !String(a.real_name || '').trim()) return false;
-      if (realFilter === 'none' && String(a.real_name || '').trim()) return false;
-      if (genderFilter && (a.gender || 'unknown') !== genderFilter) return false;
-      if (teamFilter === 'has' && !(a.teams || []).length) return false;
-      if (teamFilter === 'none' && (a.teams || []).length) return false;
-      if (teamFilter.startsWith('team:') && !(a.teams || []).some((t) => t.name === teamFilter.slice(5))) return false;
+      if (statusFilter.length && !statusFilter.includes(a.status)) return false;
+      if (photoFilter.length) {
+        const match = photoFilter.some((value) => value === 'has' ? !!a.photo_url : value === 'none' ? !a.photo_url : false);
+        if (!match) return false;
+      }
+      if (stageFilter.length) {
+        const hasValue = !!String(a.stage_name || '').trim();
+        const match = stageFilter.some((value) => value === 'has' ? hasValue : value === 'none' ? !hasValue : false);
+        if (!match) return false;
+      }
+      if (realFilter.length) {
+        const hasValue = !!String(a.real_name || '').trim();
+        const match = realFilter.some((value) => value === 'has' ? hasValue : value === 'none' ? !hasValue : false);
+        if (!match) return false;
+      }
+      if (genderFilter.length && !genderFilter.includes(a.gender || 'unknown')) return false;
+      if (teamFilter.length) {
+        const teams = a.teams || [];
+        const match = teamFilter.some((value) => (
+          value === 'has' ? teams.length > 0
+            : value === 'none' ? teams.length === 0
+              : value.startsWith('team:') ? teams.some((t) => t.name === value.slice(5)) : false
+        ));
+        if (!match) return false;
+      }
       return true;
     });
-    const hasFilter = !!(stage || real || team || status || photoFilter || stageFilter || realFilter || genderFilter || teamFilter);
-    const filterSelect = (id, value, items) => `<select id="${id}">${items.map(([val, label]) => `<option value="${esc(val)}"${String(value) === String(val) ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
+    const hasFilter = !!(stage || real || team
+      || statusFilter.length || photoFilter.length || stageFilter.length || realFilter.length
+      || genderFilter.length || teamFilter.length);
+    const active = (key) => (filters[filterKeys[key]] || []).length > 0;
+    const filterHeader = (key, label) => `<th><div class="col-head"><span>${label}</span><button type="button" class="filter-trigger${active(key) ? ' active' : ''}" data-filter-trigger="${key}" title="筛选${label}"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 3h12l-4.5 5v4.2l-3 1.3V8z"></path></svg></button></div></th>`;
     tableWrap.innerHTML = `<table>
-      <thead>
-        <tr><th>照片</th><th>艺名</th><th>真实姓名</th><th>性别</th><th>所属团</th><th>状态</th>${canEdit ? '<th>操作</th>' : ''}</tr>
-        <tr class="filter-row">
-          <th>${filterSelect('anchor-col-photo', photoFilter, [['', '全部'], ['has', '有照片'], ['none', '无照片']])}</th>
-          <th>${filterSelect('anchor-col-stage', stageFilter, [['', '全部'], ['has', '有艺名'], ['none', '无艺名']])}</th>
-          <th>${filterSelect('anchor-col-real', realFilter, [['', '全部'], ['has', '有真实姓名'], ['none', '无真实姓名']])}</th>
-          <th>${filterSelect('anchor-col-gender', genderFilter, [['', '全部'], ['male', '男'], ['female', '女'], ['unknown', '未填写']])}</th>
-          <th>${filterSelect('anchor-col-team', teamFilter, [['', '全部'], ['has', '有团'], ['none', '无团'], ...teamOptions.map((name) => [`team:${name}`, name])])}</th>
-          <th>${filterSelect('anchor-col-status', status, [['', '全部'], ['trial', '试播'], ['active', '在播'], ['suspended', '停播'], ['terminated', '解约']])}</th>
-          ${canEdit ? '<th></th>' : ''}
-        </tr>
-      </thead>
+      <thead><tr>${filterHeader('photo', '照片')}${filterHeader('stage', '艺名')}${filterHeader('real', '真实姓名')}${filterHeader('gender', '性别')}${filterHeader('team', '所属团')}${filterHeader('status', '状态')}${canEdit ? '<th>操作</th>' : ''}</tr></thead>
       <tbody>${filtered.length ? filtered.map((a) => `<tr>
         <td>${anchorAvatarHtml(a)}</td>
         <td>${esc(a.stage_name)}</td><td>${esc(a.real_name || '—')}</td>
@@ -1096,21 +1162,10 @@ async function renderAnchors(main) {
         <td><span class="tag ${a.status === 'active' ? 'tag-green' : a.status === 'trial' ? 'tag-blue' : a.status === 'suspended' ? 'tag-orange' : 'tag-red'}">${a.status === 'active' ? '在播' : a.status === 'trial' ? '试播' : a.status === 'suspended' ? '停播' : '解约'}</span></td>
         ${canEdit ? `<td><button class="btn-link" data-edit-anchor="${esc(a.anchor_id)}">编辑</button></td>` : ''}
       </tr>`).join('') : `<tr><td colspan="${canEdit ? 7 : 6}"><div class="empty">${hasFilter ? '没有符合条件的主播' : '还没有主播'}</div></td></tr>`}</tbody></table>`;
-    const bindColumnFilter = (id, key) => {
-      const element = document.getElementById(id);
-      if (!element) return;
-      element.addEventListener('change', () => {
-        filters[key] = element.value;
-        state.anchorFilters = { ...filters };
-        renderRows();
-      });
-    };
-    bindColumnFilter('anchor-col-photo', 'photo');
-    bindColumnFilter('anchor-col-stage', 'hasStage');
-    bindColumnFilter('anchor-col-real', 'hasReal');
-    bindColumnFilter('anchor-col-gender', 'gender');
-    bindColumnFilter('anchor-col-team', 'hasTeam');
-    bindColumnFilter('anchor-col-status', 'status');
+    tableWrap.querySelectorAll('[data-filter-trigger]').forEach((button) => button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openColumnFilter(button.dataset.filterTrigger, button);
+    }));
     if (canEdit) {
       tableWrap.querySelectorAll('[data-edit-anchor]').forEach((btn) => btn.addEventListener('click', () => {
         openAnchorForm(anchors.find((a) => a.anchor_id === btn.dataset.editAnchor));
@@ -1132,8 +1187,8 @@ async function renderAnchors(main) {
   });
   document.getElementById('anchor-filter-reset').addEventListener('click', () => {
     state.anchorFilters = {
-      stage: '', real: '', team: '', status: '',
-      photo: '', hasStage: '', hasReal: '', gender: '', hasTeam: '',
+      stage: '', real: '', team: '', status: [],
+      photo: [], hasStage: [], hasReal: [], gender: [], hasTeam: [],
     };
     renderAnchors(main);
   });
