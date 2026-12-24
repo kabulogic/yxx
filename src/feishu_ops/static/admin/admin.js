@@ -260,7 +260,6 @@ function navItems() {
     ['dashboard', '工作台'], ['teams', '团队管理'], ['anchors', '主播管理'],
   ];
   if (state.me.role === 'director' || state.me.role === 'supervisor') items.push(['users', '用户管理']);
-  if (state.me.role === 'director') items.push(['permissions', '权限管理']);
   if (state.me.role === 'director') items.push(['audit', '审计日志']);
   return items;
 }
@@ -302,7 +301,6 @@ async function renderView() {
     else if (state.view === 'team-detail') await renderTeamDetail(main);
     else if (state.view === 'anchors') await renderAnchors(main);
     else if (state.view === 'users') await renderUsers(main);
-    else if (state.view === 'permissions') await renderPermissions(main);
     else if (state.view === 'audit') await renderAudit(main);
     else await renderDashboard(main);
   } catch (err) {
@@ -465,6 +463,7 @@ async function renderUsers(main) {
           <td><span class="tag ${u.status === 'active' ? 'tag-green' : 'tag-red'}">${u.status === 'active' ? '启用' : '停用'}</span></td>
           ${isDirector ? `<td><div class="actions">
             <button class="btn-link" data-edit-user="${esc(u.user_id)}">编辑</button>
+            <button class="btn-link" data-permission-user="${esc(u.user_id)}">权限管理</button>
             ${u.role !== 'director' ? `<button class="btn-link" data-bind-user="${esc(u.user_id)}">绑定飞书</button>` : ''}
             ${u.feishu_bound ? `<button class="btn-link" data-unbind-user="${esc(u.user_id)}">解绑</button>` : ''}
             ${u.role !== 'director' && u.user_id !== state.me.user_id ? `<button class="btn-link" data-delete-user="${esc(u.user_id)}">删除</button>` : ''}
@@ -531,6 +530,9 @@ async function renderUsers(main) {
   document.getElementById('create-user-btn').addEventListener('click', () => openUserForm(null));
   if (isDirector) {
     main.querySelectorAll('[data-edit-user]').forEach((btn) => btn.addEventListener('click', () => openUserForm(users.find((u) => u.user_id === btn.dataset.editUser))));
+    main.querySelectorAll('[data-permission-user]').forEach((btn) => btn.addEventListener('click', () => {
+      openUserPermissionModal(users.find((u) => u.user_id === btn.dataset.permissionUser));
+    }));
     main.querySelectorAll('[data-bind-user]').forEach((btn) => btn.addEventListener('click', async () => {
       try {
         const data = await api(`/api/admin/users/${btn.dataset.bindUser}/bind-link`, { method: 'POST' });
@@ -1027,65 +1029,52 @@ async function renderAnchors(main) {
 }
 
 // ---------------------------------------------------------------- permissions
-async function renderPermissions(main) {
-  const data = await api('/api/admin/sensitive-permissions');
-  const operators = data.operators || [];
-  const canEdit = state.me.role === 'director';
-  const counts = {
-    performance: operators.filter((u) => u.permissions.performance).length,
-    fans: operators.filter((u) => u.permissions.fans).length,
-    anchor_support: operators.filter((u) => u.permissions.anchor_support).length,
-  };
-  const permCell = (user, key, label) => {
-    const enabled = !!user.permissions[key];
-    const cls = `perm-toggle ${enabled ? 'on' : 'off'}${canEdit ? '' : ' disabled'}`;
-    const title = canEdit ? (enabled ? `点击关闭「${label}」` : `点击开通「${label}」`) : (enabled ? '已开通' : '未开通');
-    return `<button type="button" class="${cls}" title="${esc(title)}" data-toggle-perm="${esc(user.user_id)}" data-perm="${key}" ${canEdit ? '' : 'disabled'}>${enabled ? '✓' : '✕'}</button>`;
-  };
-  main.innerHTML = `
-    <div class="page-head"><div><div class="breadcrumb">首页 / 权限管理</div><h2>权限管理</h2></div></div>
-    <div class="alert alert-info">运营基础权限默认开启（团队资料、单日场次、单场流量、主播档案），团队范围固定为本人负责的团；绿色 ✓ 表示敏感权限已开通，灰色 ✕ 表示未开通，点击图标即可切换。</div>
-    <div class="stat-grid">
-      <div class="stat" style="cursor:default"><div class="num">${operators.length}</div><div class="label">运营人数</div></div>
-      <div class="stat" style="cursor:default"><div class="num">${counts.performance}</div><div class="label">已开通业绩与财务</div></div>
-      <div class="stat" style="cursor:default"><div class="num">${counts.fans}</div><div class="label">已开通粉丝明细</div></div>
-      <div class="stat" style="cursor:default"><div class="num">${counts.anchor_support}</div><div class="label">已开通扶持与审批</div></div>
-    </div>
-    <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>运营</th><th>负责团</th><th>飞书</th><th>业绩与财务</th><th>粉丝明细</th><th>扶持与审批</th></tr></thead>
-      <tbody>${operators.length ? operators.map((u) => `<tr>
-        <td>${esc(u.name)}</td>
-        <td>${(u.managed_teams || []).length ? u.managed_teams.map((t) => `<span class="chip">${esc(t.name)}</span>`).join(' ') : '<span class="muted">未分配</span>'}</td>
-        <td>${u.feishu_bound ? '<span class="tag tag-green">已绑定</span>' : '<span class="tag tag-orange">未绑定</span>'}</td>
-        <td>${permCell(u, 'performance', '业绩与财务')}</td>
-        <td>${permCell(u, 'fans', '粉丝明细')}</td>
-        <td>${permCell(u, 'anchor_support', '扶持与审批')}</td>
-      </tr>`).join('') : '<tr><td colspan="6"><div class="empty">还没有运营人员</div></td></tr>'}</tbody>
-    </table></div></div>`;
-  if (canEdit) {
-    main.querySelectorAll('[data-toggle-perm]').forEach((btn) => btn.addEventListener('click', async () => {
-      const operator = operators.find((u) => u.user_id === btn.dataset.togglePerm);
-      if (!operator) return;
-      const key = btn.dataset.perm;
-      const payload = {
-        performance: !!operator.permissions.performance,
-        fans: !!operator.permissions.fans,
-        anchor_support: !!operator.permissions.anchor_support,
-      };
-      payload[key] = !payload[key];
-      btn.disabled = true;
-      try {
-        await api(`/api/admin/users/${operator.user_id}/sensitive-permissions`, {
-          method: 'PUT', body: payload,
-        });
-        toast(`${operator.name} 的权限已更新`, 'success');
-        await renderPermissions(main);
-      } catch (err) {
-        btn.disabled = false;
-        toast(err.message, 'error');
-      }
-    }));
+async function openUserPermissionModal(user) {
+  if (!user) return;
+  let data;
+  try {
+    data = await api(`/api/admin/users/${user.user_id}/sensitive-permissions`);
+  } catch (err) { toast(err.message, 'error'); return; }
+  if (data.role !== 'operator') {
+    const message = data.role === 'director'
+      ? '总监是超级管理员，拥有后台及机器人全部功能权限，无需单独配置。'
+      : '运营主管默认可访问后台，并管理本人及自己管辖运营名下的团队，无需配置敏感数据开关。';
+    const infoMask = modal(`<h3>权限管理 · ${esc(user.name)}</h3>
+      <div class="alert alert-info">${esc(message)}</div>
+      <div class="modal-foot"><button class="btn btn-primary" data-close>知道了</button></div>`, true);
+    closeOn(infoMask, '[data-close]');
+    return;
   }
+  const labels = data.labels || {};
+  const rows = [
+    ['performance', labels.performance || '查看业绩与财务数据', '业绩表、音浪、主播每日业绩、团每日汇总'],
+    ['fans', labels.fans || '查看粉丝明细', '粉丝名单、贡献值、首次送礼、返场复送、潜力粉丝、大额用户'],
+    ['anchor_support', labels.anchor_support || '查看扶持与审批数据', '扶持档位、扶持金额、45/60 天研判、待审批周期'],
+  ];
+  const mask = modal(`<h3>权限管理 · ${esc(user.name)}（运营）</h3>
+    <form id="user-permission-form">
+      <div class="alert alert-info">基础权限默认开启：团队资料、单日场次、单场流量、主播档案；团队范围固定为本人负责的团。</div>
+      ${rows.map(([key, label, desc]) => `<div class="card" style="box-shadow:none;border:1px solid var(--border);padding:12px;margin-bottom:10px">
+        <label style="display:flex;align-items:center;gap:10px;cursor:pointer">
+          <input type="checkbox" id="user-perm-${key}" ${data.permissions[key] ? 'checked' : ''} style="width:18px;height:18px" />
+          <span><strong>${esc(label)}</strong><span class="muted small" style="display:block">${esc(desc)}</span></span>
+        </label>
+      </div>`).join('')}
+      <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
+    </form>`, true);
+  closeOn(mask, '[data-close]');
+  mask.querySelector('#user-permission-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const payload = {};
+      for (const [key] of rows) payload[key] = mask.querySelector(`#user-perm-${key}`).checked;
+      await api(`/api/admin/users/${user.user_id}/sensitive-permissions`, {
+        method: 'PUT', body: payload,
+      });
+      mask.remove();
+      toast('权限已保存', 'success');
+    } catch (err) { toast(err.message, 'error'); }
+  });
 }
 
 // ---------------------------------------------------------------- audit
