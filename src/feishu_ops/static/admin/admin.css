@@ -423,8 +423,14 @@ code { background: #f5f6f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
   box-shadow: 0 8px 24px rgba(31, 35, 41, 0.16);
   padding: 10px;
 }
+.filter-popover { width: 240px; }
 .filter-popover-title { font-size: 13px; font-weight: 600; color: #0b6fa4; padding-bottom: 6px; border-bottom: 1px solid #eef4f8; margin-bottom: 6px; }
-.filter-popover-options { max-height: 220px; overflow: auto; }
-.filter-popover-options label { display: flex; align-items: center; gap: 8px; padding: 5px 4px; cursor: pointer; font-size: 13px; color: var(--text); margin: 0; }
-.filter-popover-options input[type=checkbox] { width: 15px; height: 15px; margin: 0; }
+.filter-popover-search { margin-bottom: 6px; }
+.filter-popover-search input { padding: 5px 8px; font-size: 12px; }
+.filter-select-all { display: flex; align-items: center; gap: 8px; padding: 6px 4px; margin: 0; font-size: 13px; font-weight: 600; color: #0b6fa4; border-bottom: 1px solid #eef4f8; border-top: 1px solid #eef4f8; cursor: pointer; }
+.filter-select-all input[type=checkbox] { width: 15px; height: 15px; margin: 0; }
+.filter-popover-options { max-height: 210px; overflow: auto; }
+.filter-option { display: flex; align-items: center; gap: 8px; padding: 5px 4px; cursor: pointer; font-size: 13px; color: var(--text); margin: 0; }
+.filter-option input[type=checkbox] { width: 15px; height: 15px; margin: 0; }
+.filter-empty { padding: 10px 4px; color: var(--muted); font-size: 12px; text-align: center; }
 .filter-popover-foot { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #eef4f8; padding-top: 8px; margin-top: 6px; }

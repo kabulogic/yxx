@@ -1101,15 +1101,18 @@ async function renderAnchors(main) {
   function openColumnFilter(key, trigger) {
     closeAnchorFilterPopover();
     const field = filterKeys[key];
-    const selected = filters[field] || [];
+    const items = columnOptions(key);
+    const selected = new Set(filters[field] || []);
     const popover = document.createElement('div');
     popover.className = 'filter-popover';
     popover.innerHTML = `<div class="filter-popover-title">筛选：${esc(filterLabels[key])}</div>
-      <div class="filter-popover-options">${columnOptions(key).map(([value, label]) => `<label><input type="checkbox" data-filter-value="${esc(value)}"${selected.includes(value) ? ' checked' : ''} /><span>${esc(label)}</span></label>`).join('')}</div>
+      <div class="filter-popover-search"><input type="text" id="filter-popover-search" placeholder="搜索筛选值，支持模糊匹配" autocomplete="off" /></div>
+      <label class="filter-select-all"><input type="checkbox" id="filter-select-all" /><span>选择全部</span></label>
+      <div class="filter-popover-options" id="filter-popover-options"></div>
       <div class="filter-popover-foot"><button type="button" class="btn-link" data-filter-clear>清空</button><button type="button" class="btn btn-small btn-primary" data-filter-done>确定</button></div>`;
     document.body.appendChild(popover);
     const rect = trigger.getBoundingClientRect();
-    popover.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 230))}px`;
+    popover.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 250))}px`;
     popover.style.top = `${rect.bottom + 6}px`;
     anchorFilterPopover = popover;
     const onMouseDown = (event) => {
@@ -1117,18 +1120,60 @@ async function renderAnchors(main) {
     };
     anchorFilterPopoverClose = onMouseDown;
     document.addEventListener('mousedown', onMouseDown);
-    popover.querySelectorAll('input[data-filter-value]').forEach((checkbox) => checkbox.addEventListener('change', () => {
-      filters[field] = Array.from(popover.querySelectorAll('input[data-filter-value]:checked')).map((item) => item.value);
+    const searchInput = popover.querySelector('#filter-popover-search');
+    const selectAllInput = popover.querySelector('#filter-select-all');
+    const optionsBox = popover.querySelector('#filter-popover-options');
+    let query = '';
+    const visibleItems = () => {
+      const keyword = query.trim().toLowerCase();
+      if (!keyword) return items;
+      return items.filter(([value, label]) => (
+        String(label).toLowerCase().includes(keyword) || String(value).toLowerCase().includes(keyword)
+      ));
+    };
+    const syncSelected = () => {
+      filters[field] = Array.from(selected);
       state.anchorFilters = { ...filters };
       renderRows();
-    }));
+    };
+    const syncSelectAll = () => {
+      const visible = visibleItems();
+      const checkedCount = visible.filter(([value]) => selected.has(value)).length;
+      selectAllInput.checked = visible.length > 0 && checkedCount === visible.length;
+      selectAllInput.indeterminate = checkedCount > 0 && checkedCount < visible.length;
+      selectAllInput.disabled = visible.length === 0;
+    };
+    const renderOptions = () => {
+      const visible = visibleItems();
+      optionsBox.innerHTML = visible.length
+        ? visible.map(([value, label]) => `<label class="filter-option"><input type="checkbox" data-filter-value="${esc(value)}"${selected.has(value) ? ' checked' : ''} /><span>${esc(label)}</span></label>`).join('')
+        : '<div class="filter-empty">没有匹配的选项</div>';
+      optionsBox.querySelectorAll('input[data-filter-value]').forEach((checkbox) => checkbox.addEventListener('change', () => {
+        if (checkbox.checked) selected.add(checkbox.dataset.filterValue);
+        else selected.delete(checkbox.dataset.filterValue);
+        syncSelected();
+        syncSelectAll();
+      }));
+      syncSelectAll();
+    };
+    searchInput.addEventListener('input', () => {
+      query = searchInput.value || '';
+      renderOptions();
+    });
+    selectAllInput.addEventListener('change', () => {
+      const visible = visibleItems();
+      if (selectAllInput.checked) visible.forEach(([value]) => selected.add(value));
+      else visible.forEach(([value]) => selected.delete(value));
+      syncSelected();
+      renderOptions();
+    });
     popover.querySelector('[data-filter-clear]').addEventListener('click', () => {
-      filters[field] = [];
-      state.anchorFilters = { ...filters };
-      popover.querySelectorAll('input[data-filter-value]').forEach((item) => { item.checked = false; });
-      renderRows();
+      selected.clear();
+      syncSelected();
+      renderOptions();
     });
     popover.querySelector('[data-filter-done]').addEventListener('click', closeAnchorFilterPopover);
+    renderOptions();
   }
 
   function renderRows() {
