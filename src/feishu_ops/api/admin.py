@@ -557,6 +557,21 @@ def create_admin_router(
         return service.unbind_chat(session, user.tenant_key, team_id, user)
 
     # ---------------------------------------------------------------- anchors
+    @admin_router.get("/anchors/{anchor_id}/photo")
+    def admin_anchor_photo(
+        anchor_id: str,
+        session: Session = Depends(db_session),
+        user: UserModel = Depends(current_user),
+    ) -> Response:
+        accessible = None if user.role == "director" else service.accessible_team_ids(session, user)
+        raw, mime_type = service.get_anchor_photo(
+            session, user.tenant_key, anchor_id, accessible,
+        )
+        return Response(
+            content=raw, media_type=mime_type,
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+
     @admin_router.get("/anchors")
     def admin_anchors(
         session: Session = Depends(db_session),

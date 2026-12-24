@@ -1,3 +1,4 @@
+import base64
 from datetime import date
 
 import httpx
@@ -141,13 +142,28 @@ async def test_admin_web_full_flow(tmp_path) -> None:
         assert board["performance"][0]["team_name"] == "团1"
         assert board["missing"]["teams"][0]["team_name"] == "团1"
 
+        sample_photo = "data:image/png;base64," + base64.b64encode(
+            b"\x89PNG\r\n\x1a\nfake-anchor-photo"
+        ).decode()
         anchor_response = await director_client.post(
             "/api/admin/anchors",
             headers=auth_headers(csrf),
-            json={"stage_name": "沉星", "real_name": "苏星", "aliases": ["苏星（沉星）"]},
+            json={
+                "stage_name": "沉星",
+                "real_name": "苏星",
+                "gender": "female",
+                "photo": sample_photo,
+                "aliases": ["苏星（沉星）"],
+            },
         )
         assert anchor_response.status_code == 200, anchor_response.text
         anchor = anchor_response.json()
+        assert anchor["gender"] == "female"
+        assert anchor["photo_url"]
+        photo_response = await director_client.get(anchor["photo_url"])
+        assert photo_response.status_code == 200
+        assert photo_response.headers["content-type"] == "image/png"
+        assert photo_response.content.startswith(b"\x89PNG")
 
         add_anchor = await director_client.post(
             f"/api/admin/teams/{team['team_id']}/anchor",

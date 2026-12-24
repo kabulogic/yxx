@@ -69,6 +69,8 @@ class TeamUpdateRequest(StrictModel):
 class AnchorCreateRequest(StrictModel):
     stage_name: str = Field(min_length=1, max_length=128)
     real_name: str | None = Field(default=None, max_length=128)
+    gender: str = Field(default="unknown", max_length=16)
+    photo: str | None = None
     aliases: list[str] = Field(default_factory=list)
     status: str = Field(default="active", max_length=16)
 
@@ -76,6 +78,9 @@ class AnchorCreateRequest(StrictModel):
 class AnchorUpdateRequest(StrictModel):
     stage_name: str | None = Field(default=None, min_length=1, max_length=128)
     real_name: str | None = Field(default=None, max_length=128)
+    gender: str | None = Field(default=None, max_length=16)
+    photo: str | None = None
+    photo_remove: bool = False
     aliases: list[str] | None = None
     status: str | None = Field(default=None, max_length=16)
 

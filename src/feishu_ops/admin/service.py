@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
+import re
 import time
 import uuid
 from datetime import UTC, date, datetime, timedelta
@@ -51,6 +54,8 @@ from feishu_ops.skills.operations import TIER_LABELS
 ROLES = frozenset({"director", "operator"})
 USER_STATUSES = frozenset({"active", "disabled"})
 ANCHOR_STATUSES = frozenset({"trial", "active", "suspended", "terminated"})
+GENDERS = frozenset({"male", "female", "unknown"})
+PHOTO_PATTERN = re.compile(r"^data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$")
 TEAM_SCOPE_MODES = frozenset({"all", "owned", "teams"})
 GRANT_SUBJECT_TYPES = frozenset({"user", "role"})
 DATASETS = (
@@ -300,15 +305,61 @@ def _team_to_dict(
 
 
 def _anchor_to_dict(anchor: AnchorModel, teams: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    photo_url = None
+    if anchor.photo_data:
+        version = int(anchor.updated_at.timestamp()) if anchor.updated_at else 0
+        photo_url = f"/api/admin/anchors/{anchor.anchor_id}/photo?v={version}"
     return {
         "anchor_id": anchor.anchor_id,
         "stage_name": anchor.stage_name,
         "real_name": anchor.real_name,
+        "gender": anchor.gender or "unknown",
+        "photo_url": photo_url,
         "aliases": list(anchor.aliases or []),
         "status": anchor.status,
         "teams": teams or [],
         "created_at": anchor.created_at.isoformat() if anchor.created_at else None,
     }
+
+
+def _clean_photo(data_url: str) -> str:
+    match = PHOTO_PATTERN.fullmatch(data_url.strip())
+    if match is None:
+        _fail(400, "主播照片格式不支持，请上传 PNG/JPG/WebP 图片")
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except (binascii.Error, ValueError):
+        _fail(400, "主播照片内容无法识别")
+    if not raw:
+        _fail(400, "主播照片不能为空")
+    if len(raw) > 2 * 1024 * 1024:
+        _fail(400, "主播照片不能超过 2MB")
+    mime_type = match.group(1)
+    return f"data:{mime_type};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def get_anchor_photo(
+    session: Session, tenant_key: str, anchor_id: str, accessible_ids: list[str] | None = None,
+) -> tuple[bytes, str]:
+    anchor = _anchor_or_404(session, tenant_key, anchor_id)
+    if accessible_ids is not None:
+        link = session.scalars(select(TeamAnchorModel).where(
+            TeamAnchorModel.tenant_key == tenant_key,
+            TeamAnchorModel.anchor_id == anchor_id,
+            TeamAnchorModel.team_id.in_(accessible_ids or ["__none__"]),
+        )).first()
+        if link is None:
+            _fail(404, "主播不存在")
+    if not anchor.photo_data:
+        _fail(404, "未设置主播照片")
+    match = PHOTO_PATTERN.fullmatch(anchor.photo_data)
+    if match is None:
+        _fail(404, "主播照片不存在")
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except (binascii.Error, ValueError):
+        _fail(404, "主播照片不存在")
+    return raw, match.group(1)
 
 
 def _user_to_dict(user: UserModel, teams: list[PiTeamModel]) -> dict[str, Any]:
@@ -1114,11 +1165,15 @@ def create_anchor(
     _tenant_or_404(session, tenant_key)
     if payload.status not in ANCHOR_STATUSES:
         _fail(400, "主播状态不合法")
+    if payload.gender not in GENDERS:
+        _fail(400, "主播性别不合法")
     anchor = AnchorModel(
         tenant_key=tenant_key,
         anchor_id=new_id("anc"),
         stage_name=payload.stage_name.strip(),
         real_name=(payload.real_name or "").strip() or None,
+        gender=payload.gender,
+        photo_data=_clean_photo(payload.photo) if payload.photo else None,
         aliases=_clean_aliases(payload.aliases),
         status=payload.status,
     )
@@ -1154,6 +1209,17 @@ def update_anchor(
     if "real_name" in fields_set:
         before["real_name"] = anchor.real_name
         anchor.real_name = (payload.real_name or "").strip() or None
+    if "gender" in fields_set and payload.gender is not None:
+        if payload.gender not in GENDERS:
+            _fail(400, "主播性别不合法")
+        before["gender"] = anchor.gender
+        anchor.gender = payload.gender
+    if "photo_remove" in fields_set and payload.photo_remove:
+        before["photo"] = "removed"
+        anchor.photo_data = None
+    elif "photo" in fields_set and payload.photo is not None:
+        before["photo"] = "updated"
+        anchor.photo_data = _clean_photo(payload.photo)
     if "aliases" in fields_set and payload.aliases is not None:
         before["aliases"] = list(anchor.aliases or [])
         anchor.aliases = _clean_aliases(payload.aliases)

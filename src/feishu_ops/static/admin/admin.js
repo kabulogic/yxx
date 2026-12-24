@@ -8,6 +8,7 @@ const state = {
   teams: [],
   anchors: [],
   pending: [],
+  anchorFilters: { stage: '', real: '', team: '', status: '' },
   permissionsMeta: null,
   selectedUserId: null,
   selectedTeamId: null,
@@ -770,10 +771,72 @@ async function renderTeamDetail(main) {
 }
 
 // ---------------------------------------------------------------- anchors
+function genderLabel(gender) {
+  return gender === 'male' ? '男' : gender === 'female' ? '女' : '未知';
+}
+
+function anchorAvatarHtml(anchor) {
+  if (anchor.photo_url) {
+    return `<img class="anchor-avatar" src="${esc(anchor.photo_url)}" alt="${esc(anchor.stage_name)}" />`;
+  }
+  return `<div class="anchor-avatar placeholder">${esc((anchor.stage_name || '?').slice(0, 1))}</div>`;
+}
+
+function fileToPhotoData(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type.startsWith('image/')) {
+      reject(new Error('请选择 PNG/JPG/WebP 图片'));
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      reject(new Error('图片不能超过 10MB'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片格式不支持'));
+      img.onload = () => {
+        const max = 600;
+        const scale = Math.min(1, max / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.86));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function anchorFormHtml(anchor) {
+  const gender = anchor ? (anchor.gender || 'unknown') : 'unknown';
+  const preview = anchor && anchor.photo_url
+    ? `<img src="${esc(anchor.photo_url)}" alt="${esc(anchor.stage_name || '')}" />`
+    : '<div class="anchor-avatar placeholder">照</div>';
   return `
     ${formField('艺名', `<input id="anchor-stage" type="text" value="${esc(anchor ? anchor.stage_name : '')}" />`, true)}
     ${formField('真实姓名', `<input id="anchor-real" type="text" value="${esc(anchor ? anchor.real_name || '' : '')}" />`)}
+    ${formField('性别', `<select id="anchor-gender"><option value="unknown"${gender === 'unknown' ? ' selected' : ''}>未知</option><option value="male"${gender === 'male' ? ' selected' : ''}>男</option><option value="female"${gender === 'female' ? ' selected' : ''}>女</option></select>`)}
+    <div class="field">
+      <label>主播照片</label>
+      <div class="photo-editor">
+        <div class="anchor-photo-preview" id="anchor-photo-preview">${preview}</div>
+        <div class="photo-controls">
+          <input id="anchor-photo" type="file" accept="image/png,image/jpeg,image/webp" />
+          <div class="hint">支持 PNG/JPG/WebP，系统会自动压缩到 600px 内</div>
+          <button type="button" class="btn-link" id="anchor-photo-remove">移除照片</button>
+        </div>
+      </div>
+    </div>
     ${formField('状态', `<select id="anchor-status"><option value="trial"${!anchor || anchor.status === 'trial' ? ' selected' : ''}>试播</option><option value="active"${anchor && anchor.status === 'active' ? ' selected' : ''}>在播</option><option value="suspended"${anchor && anchor.status === 'suspended' ? ' selected' : ''}>停播</option><option value="terminated"${anchor && anchor.status === 'terminated' ? ' selected' : ''}>解约</option></select>`)}
   `;
 }
@@ -782,37 +845,70 @@ async function renderAnchors(main) {
   const anchors = await api('/api/admin/anchors');
   state.anchors = anchors;
   const canEdit = state.me.role === 'director';
+  const filters = state.anchorFilters || { stage: '', real: '', team: '', status: '' };
+  const teamNames = [...new Set(anchors.flatMap((a) => (a.teams || []).map((t) => t.name)))].sort();
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 主播管理</div><h2>主播管理</h2></div>
       ${canEdit ? '<button class="btn btn-primary" id="create-anchor-btn">+ 新增主播</button>' : ''}</div>
-    <div id="anchor-tab-body"></div>`;
-  const body = document.getElementById('anchor-tab-body');
-  body.innerHTML = `<div class="card"><div class="table-wrap"><table>
-    <thead><tr><th>艺名</th><th>真实姓名</th><th>所属团</th><th>状态</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
-    <tbody>${anchors.length ? anchors.map((a) => `<tr>
-      <td>${esc(a.stage_name)}</td><td>${esc(a.real_name || '—')}</td>
-      <td>${(a.teams || []).map((t) => `<span class="chip">${esc(t.name)}${t.first_live_date ? `（${esc(t.first_live_date)}）` : '（首播待补）'}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
-      <td><span class="tag ${a.status === 'active' ? 'tag-green' : a.status === 'trial' ? 'tag-blue' : a.status === 'suspended' ? 'tag-orange' : 'tag-red'}">${a.status === 'active' ? '在播' : a.status === 'trial' ? '试播' : a.status === 'suspended' ? '停播' : '解约'}</span></td>
-      ${canEdit ? `<td><button class="btn-link" data-edit-anchor="${esc(a.anchor_id)}">编辑</button></td>` : ''}
-    </tr>`).join('') : `<tr><td colspan="${canEdit ? 5 : 4}"><div class="empty">还没有主播</div></td></tr>`}</tbody></table></div></div>`;
-  if (canEdit) {
-    document.getElementById('create-anchor-btn').addEventListener('click', () => openAnchorForm(null));
-    body.querySelectorAll('[data-edit-anchor]').forEach((btn) => btn.addEventListener('click', () => openAnchorForm(anchors.find((a) => a.anchor_id === btn.dataset.editAnchor))));
-  }
+    <div class="card">
+      <div class="toolbar filter-toolbar">
+        <input id="anchor-filter-stage" type="text" placeholder="搜索艺名" value="${esc(filters.stage)}" />
+        <input id="anchor-filter-real" type="text" placeholder="搜索真实姓名" value="${esc(filters.real)}" />
+        <input id="anchor-filter-team" type="text" list="anchor-team-list" placeholder="所属团（可输入）" value="${esc(filters.team)}" />
+        <datalist id="anchor-team-list">${teamNames.map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
+        <select id="anchor-filter-status">
+          <option value="">全部状态</option>
+          <option value="trial"${filters.status === 'trial' ? ' selected' : ''}>试播</option>
+          <option value="active"${filters.status === 'active' ? ' selected' : ''}>在播</option>
+          <option value="suspended"${filters.status === 'suspended' ? ' selected' : ''}>停播</option>
+          <option value="terminated"${filters.status === 'terminated' ? ' selected' : ''}>解约</option>
+        </select>
+        <button class="btn" id="anchor-filter-reset">重置</button>
+      </div>
+      <div class="table-wrap" id="anchor-table-wrap"></div>
+    </div>`;
+  const tableWrap = document.getElementById('anchor-table-wrap');
+
   function openAnchorForm(anchor) {
+    let photoData = null;
+    let removePhoto = false;
     const mask = modal(`<div class="drawer-head"><h3>${anchor ? '编辑主播' : '新增主播'}</h3><button class="close-btn" data-close>×</button></div>
       <form id="anchor-form" style="display:flex;flex-direction:column;height:100%">
         <div class="drawer-body">${anchorFormHtml(anchor)}</div>
         <div class="drawer-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
       </form>`);
     closeOn(mask, '[data-close]');
+    const photoInput = mask.querySelector('#anchor-photo');
+    const preview = mask.querySelector('#anchor-photo-preview');
+    const removeButton = mask.querySelector('#anchor-photo-remove');
+    photoInput.addEventListener('change', async () => {
+      const file = photoInput.files && photoInput.files[0];
+      if (!file) return;
+      try {
+        photoData = await fileToPhotoData(file);
+        removePhoto = false;
+        preview.innerHTML = `<img src="${esc(photoData)}" alt="主播照片预览" />`;
+      } catch (err) {
+        photoInput.value = '';
+        toast(err.message, 'error');
+      }
+    });
+    removeButton.addEventListener('click', () => {
+      photoData = null;
+      removePhoto = true;
+      photoInput.value = '';
+      preview.innerHTML = '<div class="anchor-avatar placeholder">照</div>';
+    });
     mask.querySelector('#anchor-form').addEventListener('submit', async (event) => {
       event.preventDefault();
       const payload = {
         stage_name: mask.querySelector('#anchor-stage').value.trim(),
         real_name: mask.querySelector('#anchor-real').value.trim() || null,
+        gender: mask.querySelector('#anchor-gender').value,
         status: mask.querySelector('#anchor-status').value,
       };
+      if (photoData) payload.photo = photoData;
+      else if (anchor && removePhoto) payload.photo_remove = true;
       try {
         if (anchor) await api(`/api/admin/anchors/${anchor.anchor_id}`, { method: 'PATCH', body: payload });
         else await api('/api/admin/anchors', { method: 'POST', body: payload });
@@ -822,6 +918,58 @@ async function renderAnchors(main) {
       } catch (err) { toast(err.message, 'error'); }
     });
   }
+
+  function renderRows() {
+    const stage = (filters.stage || '').trim().toLowerCase();
+    const real = (filters.real || '').trim().toLowerCase();
+    const team = (filters.team || '').trim().toLowerCase();
+    const status = filters.status || '';
+    const filtered = anchors.filter((a) => {
+      if (stage && !String(a.stage_name || '').toLowerCase().includes(stage)) return false;
+      if (real && !String(a.real_name || '').toLowerCase().includes(real)) return false;
+      if (team && !(a.teams || []).some((t) => String(t.name || '').toLowerCase().includes(team))) return false;
+      if (status && a.status !== status) return false;
+      return true;
+    });
+    const hasFilter = !!(stage || real || team || status);
+    tableWrap.innerHTML = `<table>
+      <thead><tr><th>照片</th><th>艺名</th><th>真实姓名</th><th>性别</th><th>所属团</th><th>状态</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
+      <tbody>${filtered.length ? filtered.map((a) => `<tr>
+        <td>${anchorAvatarHtml(a)}</td>
+        <td>${esc(a.stage_name)}</td><td>${esc(a.real_name || '—')}</td>
+        <td>${genderLabel(a.gender)}</td>
+        <td>${(a.teams || []).map((t) => `<span class="chip">${esc(t.name)}${t.first_live_date ? `（${esc(t.first_live_date)}）` : '（首播待补）'}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
+        <td><span class="tag ${a.status === 'active' ? 'tag-green' : a.status === 'trial' ? 'tag-blue' : a.status === 'suspended' ? 'tag-orange' : 'tag-red'}">${a.status === 'active' ? '在播' : a.status === 'trial' ? '试播' : a.status === 'suspended' ? '停播' : '解约'}</span></td>
+        ${canEdit ? `<td><button class="btn-link" data-edit-anchor="${esc(a.anchor_id)}">编辑</button></td>` : ''}
+      </tr>`).join('') : `<tr><td colspan="${canEdit ? 7 : 6}"><div class="empty">${hasFilter ? '没有符合条件的主播' : '还没有主播'}</div></td></tr>`}</tbody></table>`;
+    if (canEdit) {
+      tableWrap.querySelectorAll('[data-edit-anchor]').forEach((btn) => btn.addEventListener('click', () => {
+        openAnchorForm(anchors.find((a) => a.anchor_id === btn.dataset.editAnchor));
+      }));
+    }
+  }
+
+  function syncFilters() {
+    filters.stage = document.getElementById('anchor-filter-stage').value;
+    filters.real = document.getElementById('anchor-filter-real').value;
+    filters.team = document.getElementById('anchor-filter-team').value;
+    filters.status = document.getElementById('anchor-filter-status').value;
+    state.anchorFilters = { ...filters };
+    renderRows();
+  }
+
+  ['anchor-filter-stage', 'anchor-filter-real', 'anchor-filter-team', 'anchor-filter-status'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', syncFilters);
+    document.getElementById(id).addEventListener('change', syncFilters);
+  });
+  document.getElementById('anchor-filter-reset').addEventListener('click', () => {
+    state.anchorFilters = { stage: '', real: '', team: '', status: '' };
+    renderAnchors(main);
+  });
+  if (canEdit) {
+    document.getElementById('create-anchor-btn').addEventListener('click', () => openAnchorForm(null));
+  }
+  renderRows();
 }
 
 // ---------------------------------------------------------------- permissions

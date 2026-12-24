@@ -326,3 +326,41 @@ code { background: #f5f6f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
   .dashboard-panels { grid-template-columns: 1fr; }
   .dashboard-panel { min-height: 0; }
 }
+
+/* anchor search & photos */
+.filter-toolbar input[type=text] { width: 155px; }
+.filter-toolbar select { width: 120px; }
+.anchor-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  border: 1px solid #e2f0f7;
+  background: #f3f9fc;
+}
+.anchor-avatar.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #0095e0;
+  font-weight: 600;
+  background: linear-gradient(135deg, #e8f8ff, #e8fbf5);
+}
+.photo-editor { display: flex; align-items: flex-start; gap: 14px; }
+.anchor-photo-preview {
+  width: 88px;
+  height: 88px;
+  flex: 0 0 88px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid #e3f2f8;
+  background: #f5fafc;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.anchor-photo-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.anchor-photo-preview .anchor-avatar { width: 100%; height: 100%; border: 0; }
+.photo-controls { flex: 1; min-width: 0; }
+.photo-controls input[type=file] { padding: 6px 0; border: 0; background: transparent; }
