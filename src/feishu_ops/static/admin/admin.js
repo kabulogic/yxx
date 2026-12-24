@@ -1065,31 +1065,30 @@ async function renderAnchors(main) {
   function columnOptions(key) {
     const sorted = (values) => Array.from(new Set(values)).sort((a, b) => String(a).localeCompare(String(b), 'zh-CN'));
     if (key === 'photo') {
-      return [
-        ...(anchors.some((a) => !!a.photo_url) ? [['has', '有照片']] : []),
-        ...(anchors.some((a) => !a.photo_url) ? [['none', '无照片']] : []),
-      ];
+      return [['has', '有照片'], ['none', '无照片']];
     }
     if (key === 'stage') {
       const names = sorted(anchors.map((a) => String(a.stage_name || '').trim()));
       const options = names.filter(Boolean).map((name) => [name, name]);
-      if (names.includes('')) options.push(['__EMPTY__', '（空）']);
+      if (!options.some(([value]) => value === '__EMPTY__')) options.push(['__EMPTY__', '（空）']);
       return options;
     }
     if (key === 'real') {
       const names = sorted(anchors.map((a) => String(a.real_name || '').trim()));
       const options = names.filter(Boolean).map((name) => [name, name]);
-      if (names.includes('')) options.push(['__EMPTY__', '（空）']);
+      if (!options.some(([value]) => value === '__EMPTY__')) options.push(['__EMPTY__', '（空）']);
       return options;
     }
     if (key === 'gender') {
       const labels = { male: '男', female: '女', unknown: '未填写' };
-      return sorted(anchors.map((a) => a.gender || 'unknown')).map((value) => [value, labels[value] || value]);
+      const values = sorted(anchors.map((a) => a.gender || 'unknown'));
+      if (!values.includes('unknown')) values.push('unknown');
+      return values.map((value) => [value, labels[value] || value]);
     }
     if (key === 'team') {
       const names = sorted(anchors.flatMap((a) => (a.teams || []).map((t) => t.name)));
       const options = names.map((name) => [name, name]);
-      if (anchors.some((a) => !(a.teams || []).length)) options.push(['__EMPTY__', '（未分配）']);
+      if (!options.some(([value]) => value === '__EMPTY__')) options.push(['__EMPTY__', '（未分配）']);
       return options;
     }
     if (key === 'status') {
