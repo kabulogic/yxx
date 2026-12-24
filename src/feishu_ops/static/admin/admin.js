@@ -1063,14 +1063,39 @@ async function renderAnchors(main) {
     photo: '照片', stage: '艺名', real: '真实姓名', gender: '性别', team: '所属团', status: '状态',
   };
   function columnOptions(key) {
-    if (key === 'photo') return [['has', '有照片'], ['none', '无照片']];
-    if (key === 'stage') return [['has', '有艺名'], ['none', '无艺名']];
-    if (key === 'real') return [['has', '有真实姓名'], ['none', '无真实姓名']];
-    if (key === 'gender') return [['male', '男'], ['female', '女'], ['unknown', '未填写']];
-    if (key === 'team') {
-      return [['has', '有团'], ['none', '无团'], ...teamNames.map((name) => [`team:${name}`, name])];
+    const sorted = (values) => Array.from(new Set(values)).sort((a, b) => String(a).localeCompare(String(b), 'zh-CN'));
+    if (key === 'photo') {
+      return [
+        ...(anchors.some((a) => !!a.photo_url) ? [['has', '有照片']] : []),
+        ...(anchors.some((a) => !a.photo_url) ? [['none', '无照片']] : []),
+      ];
     }
-    if (key === 'status') return [['trial', '试播'], ['active', '在播'], ['suspended', '停播'], ['terminated', '解约']];
+    if (key === 'stage') {
+      const names = sorted(anchors.map((a) => String(a.stage_name || '').trim()));
+      const options = names.filter(Boolean).map((name) => [name, name]);
+      if (names.includes('')) options.push(['__EMPTY__', '（空）']);
+      return options;
+    }
+    if (key === 'real') {
+      const names = sorted(anchors.map((a) => String(a.real_name || '').trim()));
+      const options = names.filter(Boolean).map((name) => [name, name]);
+      if (names.includes('')) options.push(['__EMPTY__', '（空）']);
+      return options;
+    }
+    if (key === 'gender') {
+      const labels = { male: '男', female: '女', unknown: '未填写' };
+      return sorted(anchors.map((a) => a.gender || 'unknown')).map((value) => [value, labels[value] || value]);
+    }
+    if (key === 'team') {
+      const names = sorted(anchors.flatMap((a) => (a.teams || []).map((t) => t.name)));
+      const options = names.map((name) => [name, name]);
+      if (anchors.some((a) => !(a.teams || []).length)) options.push(['__EMPTY__', '（未分配）']);
+      return options;
+    }
+    if (key === 'status') {
+      const labels = { trial: '试播', active: '在播', suspended: '停播', terminated: '解约' };
+      return sorted(anchors.map((a) => a.status)).map((value) => [value, labels[value] || value]);
+    }
     return [];
   }
   function openColumnFilter(key, trigger) {
@@ -1125,23 +1150,15 @@ async function renderAnchors(main) {
         const match = photoFilter.some((value) => value === 'has' ? !!a.photo_url : value === 'none' ? !a.photo_url : false);
         if (!match) return false;
       }
-      if (stageFilter.length) {
-        const hasValue = !!String(a.stage_name || '').trim();
-        const match = stageFilter.some((value) => value === 'has' ? hasValue : value === 'none' ? !hasValue : false);
-        if (!match) return false;
-      }
-      if (realFilter.length) {
-        const hasValue = !!String(a.real_name || '').trim();
-        const match = realFilter.some((value) => value === 'has' ? hasValue : value === 'none' ? !hasValue : false);
-        if (!match) return false;
-      }
+      const stageValue = String(a.stage_name || '').trim() || '__EMPTY__';
+      if (stageFilter.length && !stageFilter.includes(stageValue)) return false;
+      const realValue = String(a.real_name || '').trim() || '__EMPTY__';
+      if (realFilter.length && !realFilter.includes(realValue)) return false;
       if (genderFilter.length && !genderFilter.includes(a.gender || 'unknown')) return false;
       if (teamFilter.length) {
         const teams = a.teams || [];
         const match = teamFilter.some((value) => (
-          value === 'has' ? teams.length > 0
-            : value === 'none' ? teams.length === 0
-              : value.startsWith('team:') ? teams.some((t) => t.name === value.slice(5)) : false
+          value === '__EMPTY__' ? teams.length === 0 : teams.some((t) => t.name === value)
         ));
         if (!match) return false;
       }
