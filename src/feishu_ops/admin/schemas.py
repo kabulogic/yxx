@@ -134,3 +134,8 @@ class SensitivePermissionsRequest(StrictModel):
     performance: bool
     fans: bool
     anchor_support: bool
+
+
+class AnchorImportRequest(StrictModel):
+    filename: str = Field(min_length=1, max_length=256)
+    content_base64: str = Field(min_length=1)

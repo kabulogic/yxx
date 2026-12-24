@@ -8,9 +8,14 @@ import re
 import time
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from io import BytesIO
+from pathlib import PurePath
 from typing import Any, NoReturn
 
+import httpx
 from fastapi import HTTPException
+from openpyxl import Workbook, load_workbook  # type: ignore[import-untyped]
+from openpyxl.worksheet.datavalidation import DataValidation  # type: ignore[import-untyped]
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -2210,4 +2215,259 @@ def dashboard_overview(
         "performance": performance,
         "alerts": alerts[:30],
         "missing": {"date": missing_day.isoformat(), "teams": missing_teams},
+    }
+
+
+ANCHOR_IMPORT_HEADERS = ["艺名", "真实姓名", "性别", "状态", "所属团", "照片URL"]
+ANCHOR_IMPORT_HEADER_ALIASES = {
+    "艺名": "艺名",
+    "主播艺名": "艺名",
+    "真实姓名": "真实姓名",
+    "姓名": "真实姓名",
+    "性别": "性别",
+    "状态": "状态",
+    "主播状态": "状态",
+    "所属团": "所属团",
+    "团队": "所属团",
+    "照片URL": "照片URL",
+    "照片": "照片URL",
+    "主播照片": "照片URL",
+}
+
+
+def build_anchor_import_template() -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "主播导入"
+    sheet.append(ANCHOR_IMPORT_HEADERS)
+    widths = [18, 16, 10, 14, 28, 50]
+    for index, width in enumerate(widths, start=1):
+        sheet.column_dimensions[chr(64 + index)].width = width
+    gender_validation = DataValidation(type="list", formula1='"男,女"', allow_blank=True)
+    status_validation = DataValidation(
+        type="list", formula1='"试播,在播,停播,解约"', allow_blank=True,
+    )
+    sheet.add_data_validation(gender_validation)
+    sheet.add_data_validation(status_validation)
+    gender_validation.add("C2:C2000")
+    status_validation.add("D2:D2000")
+    guide = workbook.create_sheet("填写说明")
+    guide.append(["字段", "说明"])
+    for row in [
+        ["艺名", "必填。已存在相同艺名的主播会更新资料；不存在则新建。"],
+        ["真实姓名", "选填。"],
+        ["性别", "填 男 或 女；新建主播必填，更新时留空表示不修改。"],
+        ["状态", "试播 / 在播 / 停播 / 解约；新建时留空默认“试播”。"],
+        ["所属团", "选填。多个团队用中文顿号、逗号或斜杠分隔；只加入所列团队，不移除已有团队。"],
+        ["照片URL", "选填。支持图片直链、data:image 数据，或可留空后再在后台单独上传。"],
+        ["导入规则", "按艺名匹配已有主播并更新；同一次导入中重复艺名按最后一行生效。"],
+    ]:
+        guide.append(row)
+    guide.column_dimensions["A"].width = 16
+    guide.column_dimensions["B"].width = 80
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def _import_header(value: object) -> str:
+    key = re.sub(r"\s+", "", str(value or "").strip())
+    return ANCHOR_IMPORT_HEADER_ALIASES.get(key, key)
+
+
+def _import_bool(value: str) -> str:
+    text = value.strip()
+    if text in {"男", "male", "M", "m"}:
+        return "male"
+    if text in {"女", "female", "F", "f"}:
+        return "female"
+    _fail(400, "性别只能填写 男 或 女")
+    raise AssertionError("unreachable")
+
+
+def _import_status(value: str) -> str:
+    text = value.strip()
+    mapping = {
+        "试播": "trial", "在播": "active", "停播": "suspended", "解约": "terminated",
+        "trial": "trial", "active": "active", "suspended": "suspended", "terminated": "terminated",
+    }
+    status = mapping.get(text)
+    if status is None:
+        _fail(400, "状态只能填写 试播、在播、停播、解约")
+    assert status is not None
+    return status
+
+
+def _import_photo(value: str) -> str | None:
+    text = value.strip()
+    if not text:
+        return None
+    if text.startswith("data:image/"):
+        return _clean_photo(text)
+    if not text.lower().startswith(("http://", "https://")):
+        _fail(400, "照片URL 必须是 http/https 图片地址或 data:image 数据")
+    try:
+        response = httpx.get(text, timeout=8.0, follow_redirects=True)
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        _fail(400, f"照片下载失败：{exc}")
+        raise AssertionError("unreachable") from exc
+    mime_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if mime_type not in {"image/png", "image/jpeg", "image/webp"}:
+        mime_type = "image/jpeg" if response.content.startswith(b"\xff\xd8") else "image/png"
+    if len(response.content) > 2 * 1024 * 1024:
+        _fail(400, "主播照片不能超过 2MB")
+    encoded = base64.b64encode(response.content).decode("ascii")
+    return _clean_photo(f"data:{mime_type};base64,{encoded}")
+
+
+def import_anchors(
+    session: Session, tenant_key: str, payload: Any, actor: UserModel,
+) -> dict[str, Any]:
+    _tenant_or_404(session, tenant_key)
+    suffix = PurePath(payload.filename).suffix.lower()
+    if suffix != ".xlsx":
+        _fail(400, "请上传 .xlsx 格式的 Excel 文件")
+    try:
+        content = base64.b64decode(payload.content_base64, validate=True)
+    except (binascii.Error, ValueError):
+        _fail(400, "Excel 文件内容无法识别")
+        raise AssertionError("unreachable")
+    if len(content) > 5 * 1024 * 1024:
+        _fail(400, "导入文件不能超过 5MB")
+    try:
+        workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    except Exception:  # noqa: BLE001 - invalid user workbook
+        _fail(400, "无法读取 Excel 文件，请使用模板重新填写")
+        raise AssertionError("unreachable")
+    if not workbook.worksheets:
+        _fail(400, "Excel 中没有工作表")
+    sheet = workbook.worksheets[0]
+    rows = [list(row) for row in sheet.iter_rows(max_col=12, values_only=True)]
+    workbook.close()
+    header_index = None
+    header_map: dict[str, int] = {}
+    for index, row in enumerate(rows[:10]):
+        mapping = {_import_header(cell): col for col, cell in enumerate(row) if _import_header(cell)}
+        if "艺名" in mapping:
+            header_index = index
+            header_map = mapping
+            break
+    if header_index is None:
+        _fail(400, "Excel 第一行需要包含“艺名”列，请下载模板填写")
+    teams = session.scalars(
+        select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+    ).all()
+    team_lookup: dict[str, PiTeamModel] = {}
+    for team in teams:
+        team_lookup.setdefault(team.name.casefold(), team)
+        for alias in team.aliases or []:
+            team_lookup.setdefault(str(alias).casefold(), team)
+    anchors = session.scalars(
+        select(AnchorModel).where(AnchorModel.tenant_key == tenant_key)
+    ).all()
+    anchor_by_name: dict[str, AnchorModel] = {}
+    for anchor in anchors:
+        anchor_by_name.setdefault(anchor.stage_name.strip().casefold(), anchor)
+    created = 0
+    updated = 0
+    errors: list[dict[str, Any]] = []
+    imported_anchors: list[AnchorModel] = []
+
+    def cell(row: list[Any], field: str) -> str:
+        col = header_map.get(field)
+        if col is None or col >= len(row) or row[col] is None:
+            return ""
+        return str(row[col]).strip()
+
+    for row_offset, row in enumerate(rows[header_index + 1:], start=header_index + 2):
+        if row_offset > 2000:
+            errors.append({"row": row_offset, "message": "单次最多导入 2000 行，请拆分后重试"})
+            break
+        if not any(str(value or "").strip() for value in row):
+            continue
+        try:
+            stage_name = cell(row, "艺名")
+            if not stage_name:
+                _fail(400, "艺名不能为空")
+            if len(stage_name) > 128:
+                _fail(400, "艺名不能超过 128 个字符")
+            real_name = cell(row, "真实姓名") or None
+            if real_name and len(real_name) > 128:
+                _fail(400, "真实姓名不能超过 128 个字符")
+            gender_text = cell(row, "性别")
+            status_text = cell(row, "状态")
+            team_text = cell(row, "所属团")
+            photo_text = cell(row, "照片URL")
+            team_names = [
+                part.strip() for part in re.split(r"[,，、/|]", team_text) if part.strip()
+            ]
+            matched_teams: list[PiTeamModel] = []
+            for team_name in team_names:
+                team = team_lookup.get(team_name.casefold())
+                if team is None:
+                    _fail(400, f"所属团不存在：{team_name}")
+                if team not in matched_teams:
+                    matched_teams.append(team)
+            gender_value = _import_bool(gender_text) if gender_text else None
+            status_value = _import_status(status_text) if status_text else None
+            photo_data = _import_photo(photo_text) if photo_text else None
+            existing = anchor_by_name.get(stage_name.casefold())
+            if existing is None:
+                if gender_value is None:
+                    _fail(400, "新建主播必须填写性别")
+                anchor = AnchorModel(
+                    tenant_key=tenant_key,
+                    anchor_id=new_id("anc"),
+                    stage_name=stage_name,
+                    real_name=real_name,
+                    gender=gender_value,
+                    photo_data=photo_data,
+                    aliases=[],
+                    status=status_value or "trial",
+                )
+                session.add(anchor)
+                anchor_by_name[stage_name.casefold()] = anchor
+                created += 1
+            else:
+                anchor = existing
+                if real_name is not None:
+                    anchor.real_name = real_name
+                if gender_value is not None:
+                    anchor.gender = gender_value
+                if status_value is not None:
+                    anchor.status = status_value
+                if photo_data is not None:
+                    anchor.photo_data = photo_data
+                updated += 1
+            for team in matched_teams:
+                link = session.get(TeamAnchorModel, (tenant_key, team.team_id, anchor.anchor_id))
+                if link is None:
+                    session.add(TeamAnchorModel(
+                        tenant_key=tenant_key,
+                        team_id=team.team_id,
+                        anchor_id=anchor.anchor_id,
+                        first_live_date=None,
+                        joined_at=datetime.now(UTC).replace(tzinfo=None).date(),
+                        is_active=True,
+                    ))
+            imported_anchors.append(anchor)
+        except HTTPException as exc:
+            errors.append({"row": row_offset, "message": str(exc.detail)})
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="anchors",
+        resource_type="anchor_import",
+        resource_id=",".join(anchor.stage_name for anchor in imported_anchors[:5]) or "-",
+        detail={"created": created, "updated": updated, "failed": len(errors)},
+    )
+    session.commit()
+    return {
+        "created": created,
+        "updated": updated,
+        "failed": len(errors),
+        "errors": errors[:100],
     }

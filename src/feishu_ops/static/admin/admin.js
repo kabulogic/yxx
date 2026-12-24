@@ -257,7 +257,7 @@ async function logout() {
 
 function navItems() {
   const items = [
-    ['dashboard', '工作台'], ['teams', '团队管理'], ['anchors', '主播管理'],
+    ['dashboard', '工作台'], ['anchors', '主播管理'], ['teams', '团队管理'],
   ];
   if (state.me.role === 'director' || state.me.role === 'supervisor') items.push(['users', '用户管理']);
   if (state.me.role === 'director') items.push(['audit', '审计日志']);
@@ -857,6 +857,19 @@ function fileToPhotoData(file) {
   });
 }
 
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.onload = () => {
+      const text = String(reader.result || '');
+      const comma = text.indexOf(',');
+      resolve(comma >= 0 ? text.slice(comma + 1) : text);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function anchorFormHtml(anchor) {
   const gender = anchor ? (anchor.gender || 'unknown') : 'unknown';
   const preview = anchor && anchor.photo_url
@@ -897,7 +910,11 @@ async function renderAnchors(main) {
   const teamNames = [...new Set(anchors.flatMap((a) => (a.teams || []).map((t) => t.name)))].sort();
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 主播管理</div><h2>主播管理</h2></div>
-      ${canEdit ? '<button class="btn btn-primary" id="create-anchor-btn">+ 新增主播</button>' : ''}</div>
+      ${canEdit ? `<div class="actions">
+        <button class="btn" id="anchor-template-btn">下载导入模板</button>
+        <button class="btn" id="anchor-import-btn">批量导入</button>
+        <button class="btn btn-primary" id="create-anchor-btn">+ 新增主播</button>
+      </div>` : ''}</div>
     <div class="card">
       <div class="toolbar filter-toolbar">
         <input id="anchor-filter-stage" type="text" placeholder="搜索艺名" value="${esc(filters.stage)}" />
@@ -980,6 +997,50 @@ async function renderAnchors(main) {
     });
   }
 
+  function openAnchorImportModal() {
+    const mask = modal(`<h3>批量导入主播</h3>
+      <div class="alert alert-info">请先下载模板，按模板填写。已存在相同艺名的主播会更新资料；多个团队用顿号、逗号或斜杠分隔；照片URL可选。单次最多 2000 行，文件不超过 5MB。</div>
+      <form id="anchor-import-form">
+        <div class="field">
+          <label>选择 Excel 文件<span class="required">*</span></label>
+          <input id="anchor-import-file" type="file" accept=".xlsx" />
+        </div>
+        <div id="anchor-import-result"></div>
+        <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">开始导入</button></div>
+      </form>`, true);
+    closeOn(mask, '[data-close]');
+    mask.querySelector('#anchor-import-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const fileInput = mask.querySelector('#anchor-import-file');
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) { toast('请选择 .xlsx 文件', 'error'); return; }
+      if (!file.name.toLowerCase().endsWith('.xlsx')) { toast('只支持 .xlsx 格式', 'error'); return; }
+      const result = mask.querySelector('#anchor-import-result');
+      const submitButton = mask.querySelector('#anchor-import-form button[type=submit]');
+      submitButton.disabled = true;
+      result.innerHTML = '<div class="alert alert-info">正在导入，请稍候...</div>';
+      try {
+        const content = await fileToBase64(file);
+        const data = await api('/api/admin/anchors/import', {
+          method: 'POST', body: { filename: file.name, content_base64: content },
+        });
+        const errors = data.errors || [];
+        if (data.failed) {
+          result.innerHTML = `<div class="alert alert-warn">导入完成：新增 ${data.created}，更新 ${data.updated}，失败 ${data.failed}</div>
+            ${errors.length ? `<div class="alert alert-error"><strong>失败明细：</strong><br/>${errors.map((item) => `第 ${item.row} 行：${esc(item.message)}`).join('<br/>')}</div>` : ''}`;
+          toast('部分数据导入失败，请查看错误明细', 'error');
+        } else {
+          mask.remove();
+          toast(`导入成功：新增 ${data.created}，更新 ${data.updated}`, 'success');
+        }
+        await renderAnchors(main);
+      } catch (err) {
+        result.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+        submitButton.disabled = false;
+      }
+    });
+  }
+
   function renderRows() {
     const stage = (filters.stage || '').trim().toLowerCase();
     const real = (filters.real || '').trim().toLowerCase();
@@ -1029,6 +1090,10 @@ async function renderAnchors(main) {
   });
   if (canEdit) {
     document.getElementById('create-anchor-btn').addEventListener('click', () => openAnchorForm(null));
+    document.getElementById('anchor-import-btn').addEventListener('click', () => openAnchorImportModal());
+    document.getElementById('anchor-template-btn').addEventListener('click', () => {
+      window.location.href = '/api/admin/anchors/import-template';
+    });
   }
   renderRows();
 }

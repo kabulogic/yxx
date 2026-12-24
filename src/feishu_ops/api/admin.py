@@ -14,6 +14,7 @@ from feishu_ops.admin import service
 from feishu_ops.admin.feishu import FeishuAdminClient
 from feishu_ops.admin.schemas import (
     AnchorCreateRequest,
+    AnchorImportRequest,
     AnchorMappingConfirmRequest,
     AnchorMappingNewRequest,
     AnchorUpdateRequest,
@@ -577,6 +578,28 @@ def create_admin_router(
         return service.unbind_chat(session, user.tenant_key, team_id, user)
 
     # ---------------------------------------------------------------- anchors
+    @admin_router.get("/anchors/import-template")
+    def admin_anchor_import_template(
+        user: UserModel = Depends(current_user),
+    ) -> Response:
+        require_admin_role(user)
+        return Response(
+            content=service.build_anchor_import_template(),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": 'attachment; filename="anchor_import_template.xlsx"',
+            },
+        )
+
+    @admin_router.post("/anchors/import")
+    def admin_import_anchors(
+        payload: AnchorImportRequest,
+        session: Session = Depends(db_session),
+        user: UserModel = Depends(current_user),
+    ) -> dict[str, Any]:
+        require_admin_role(user)
+        return service.import_anchors(session, user.tenant_key, payload, user)
+
     @admin_router.get("/anchors/{anchor_id}/photo")
     def admin_anchor_photo(
         anchor_id: str,

@@ -1,8 +1,10 @@
 import base64
 from datetime import date
+from io import BytesIO
 
 import httpx
 import pytest
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -758,3 +760,108 @@ async def test_supervisor_role_scope(tmp_path) -> None:
     with factory() as session:
         saved = session.get(AnchorModel, ("tenant-s", anchor["anchor_id"]))
         assert saved is not None
+
+
+@pytest.mark.asyncio
+async def test_anchor_excel_import(tmp_path) -> None:
+    factory = session_factory(tmp_path / "anchor-import.db")
+    app = create_app(settings(), admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        csrf = await login_platform(client)
+        created = await client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={"name": "导入公司", "tenant_key": "tenant-import", "director_name": "导入总监"},
+        )
+        assert created.status_code == 200
+        director_id = created.json()["director"]["user_id"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-import", director_id)
+        team1 = (
+            await director.post(
+                "/api/admin/teams",
+                headers=auth_headers(csrf),
+                json={"name": "导入团1", "owner_operator_id": director_id},
+            )
+        )
+        # Team owner must be an operator, so create one first for team creation.
+        if team1.status_code != 200:
+            operator = (
+                await director.post(
+                    "/api/admin/users",
+                    headers=auth_headers(csrf),
+                    json={"name": "导入运营"},
+                )
+            ).json()
+            team1 = await director.post(
+                "/api/admin/teams",
+                headers=auth_headers(csrf),
+                json={"name": "导入团1", "owner_operator_id": operator["user_id"]},
+            )
+        assert team1.status_code == 200, team1.text
+        team2 = await director.post(
+            "/api/admin/teams",
+            headers=auth_headers(csrf),
+            json={"name": "导入团2", "owner_operator_id": operator["user_id"]},
+        )
+        assert team2.status_code == 200, team2.text
+
+        # Existing anchor should be updated by art name.
+        existing = (
+            await director.post(
+                "/api/admin/anchors",
+                headers=auth_headers(csrf),
+                json={"stage_name": "已有主播", "real_name": "旧名", "gender": "male", "status": "trial"},
+            )
+        ).json()
+
+        template = await director.get("/api/admin/anchors/import-template")
+        assert template.status_code == 200
+        assert "spreadsheetml" in template.headers["content-type"]
+        assert "attachment" in template.headers["content-disposition"]
+        template_book = load_workbook(BytesIO(template.content), read_only=True)
+        template_headers = [cell for cell in next(template_book.worksheets[0].iter_rows(values_only=True))]
+        assert template_headers[:5] == ["艺名", "真实姓名", "性别", "状态", "所属团"]
+        template_book.close()
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "主播导入"
+        sheet.append(["艺名", "真实姓名", "性别", "状态", "所属团", "照片URL"])
+        sheet.append(["导入主播A", "张三", "男", "在播", "导入团1", ""])
+        sheet.append(["导入主播B", "李四", "女", "试播", "导入团1、导入团2", ""])
+        sheet.append(["已有主播", "新名", "男", "停播", "导入团2", ""])
+        sheet.append(["缺少性别", "王五", "", "试播", "导入团1", ""])
+        sheet.append(["未知团主播", "赵六", "男", "试播", "不存在团", ""])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        response = await director.post(
+            "/api/admin/anchors/import",
+            headers=auth_headers(csrf),
+            json={
+                "filename": "anchors.xlsx",
+                "content_base64": base64.b64encode(buffer.getvalue()).decode(),
+            },
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["created"] == 2
+        assert result["updated"] == 1
+        assert result["failed"] == 2
+        assert {item["row"] for item in result["errors"]} == {5, 6}
+
+        anchors = await director.get("/api/admin/anchors")
+        assert anchors.status_code == 200
+        by_name = {item["stage_name"]: item for item in anchors.json()}
+        assert by_name["导入主播A"]["gender"] == "male"
+        assert by_name["导入主播A"]["status"] == "active"
+        assert by_name["导入主播B"]["teams"][0]["name"] in {"导入团1", "导入团2"}
+        assert by_name["已有主播"]["real_name"] == "新名"
+        assert by_name["已有主播"]["status"] == "suspended"
+
+    with factory() as session:
+        anchor = session.get(AnchorModel, ("tenant-import", existing["anchor_id"]))
+        assert anchor is not None and anchor.real_name == "新名"
