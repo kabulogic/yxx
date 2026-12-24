@@ -139,3 +139,13 @@ class SensitivePermissionsRequest(StrictModel):
 class AnchorImportRequest(StrictModel):
     filename: str = Field(min_length=1, max_length=256)
     content_base64: str = Field(min_length=1)
+
+
+class AnchorImportFile(StrictModel):
+    filename: str = Field(min_length=1, max_length=256)
+    content_base64: str | None = None
+    data_url: str | None = None
+
+
+class AnchorBatchImportRequest(StrictModel):
+    files: list[AnchorImportFile] = Field(min_length=1, max_length=300)

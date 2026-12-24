@@ -395,3 +395,7 @@ code { background: #f5f6f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
 .photo-picker-box:hover .photo-camera-overlay,
 .photo-picker-box:focus .photo-camera-overlay { opacity: 1; }
 .photo-file-input { display: none !important; }
+
+/* excel-like column filters */
+.filter-row th { background: #fbfdfe; padding: 6px 8px; }
+.filter-row select { width: 100%; min-width: 88px; padding: 4px 6px; font-size: 12px; }

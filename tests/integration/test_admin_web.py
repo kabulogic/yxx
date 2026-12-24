@@ -865,3 +865,79 @@ async def test_anchor_excel_import(tmp_path) -> None:
     with factory() as session:
         anchor = session.get(AnchorModel, ("tenant-import", existing["anchor_id"]))
         assert anchor is not None and anchor.real_name == "新名"
+
+
+@pytest.mark.asyncio
+async def test_anchor_batch_import_excel_and_images(tmp_path) -> None:
+    factory = session_factory(tmp_path / "anchor-batch.db")
+    app = create_app(settings(), admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        csrf = await login_platform(client)
+        created = await client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={"name": "批量导入公司", "tenant_key": "tenant-batch", "director_name": "批量总监"},
+        )
+        assert created.status_code == 200
+        director_id = created.json()["director"]["user_id"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-batch", director_id)
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["艺名", "真实姓名", "性别", "状态", "所属团", "照片URL"])
+        sheet.append(["Excel主播", "真名", "男", "在播", "", ""])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        photo_data_url = "data:image/png;base64," + base64.b64encode(
+            b"\x89PNG\r\n\x1a\nfake-photo"
+        ).decode()
+        response = await director.post(
+            "/api/admin/anchors/import-batch",
+            headers=auth_headers(csrf),
+            json={
+                "files": [
+                    {"filename": "anchors.xlsx", "content_base64": base64.b64encode(buffer.getvalue()).decode()},
+                    {"filename": "Excel主播.png", "data_url": photo_data_url},
+                    {"filename": "图片建档.jpg", "data_url": photo_data_url},
+                ],
+            },
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["created"] == 2
+        assert result["updated"] == 0
+        assert result["photos"] == 2
+        assert result["failed"] == 0
+
+        anchors = await director.get("/api/admin/anchors")
+        assert anchors.status_code == 200
+        by_name = {item["stage_name"]: item for item in anchors.json()}
+        assert by_name["Excel主播"]["real_name"] == "真名"
+        assert by_name["Excel主播"]["photo_url"]
+        assert by_name["Excel主播"]["gender"] == "male"
+        assert by_name["图片建档"]["photo_url"]
+        assert by_name["图片建档"]["gender"] == "unknown"
+
+        # Image-only upload: existing anchor gets a new photo, a new image name creates an anchor.
+        image_only = await director.post(
+            "/api/admin/anchors/import-batch",
+            headers=auth_headers(csrf),
+            json={
+                "files": [
+                    {"filename": "Excel主播.png", "data_url": photo_data_url},
+                    {"filename": "仅图片主播.webp", "data_url": photo_data_url},
+                ],
+            },
+        )
+        assert image_only.status_code == 200, image_only.text
+        image_result = image_only.json()
+        assert image_result["created"] == 1
+        assert image_result["photos"] == 2
+        assert image_result["failed"] == 0
+
+        anchors = await director.get("/api/admin/anchors")
+        names = {item["stage_name"] for item in anchors.json()}
+        assert {"Excel主播", "图片建档", "仅图片主播"} <= names

@@ -21,7 +21,9 @@ from sqlalchemy.orm import Session
 
 from feishu_ops.admin.feishu import FeishuAdminClient
 from feishu_ops.admin.schemas import (
+    AnchorBatchImportRequest,
     AnchorCreateRequest,
+    AnchorImportRequest,
     AnchorMappingConfirmRequest,
     AnchorMappingNewRequest,
     AnchorUpdateRequest,
@@ -2469,5 +2471,137 @@ def import_anchors(
         "created": created,
         "updated": updated,
         "failed": len(errors),
+        "errors": errors[:100],
+    }
+
+
+def import_anchor_files(
+    session: Session, tenant_key: str, payload: AnchorBatchImportRequest, actor: UserModel,
+) -> dict[str, Any]:
+    _tenant_or_404(session, tenant_key)
+    excel_files = [f for f in payload.files if PurePath(f.filename).suffix.lower() == ".xlsx"]
+    image_files = [
+        f for f in payload.files
+        if PurePath(f.filename).suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+    ]
+    unsupported = [
+        f for f in payload.files
+        if f not in excel_files and f not in image_files
+    ]
+    created = 0
+    updated = 0
+    photos = 0
+    failed = len(unsupported)
+    errors: list[dict[str, Any]] = [
+        {"file": f.filename, "row": None, "message": "仅支持 .xlsx、.jpg、.jpeg、.png、.webp 文件"}
+        for f in unsupported
+    ]
+    for file in excel_files:
+        try:
+            result = import_anchors(
+                session, tenant_key,
+                AnchorImportRequest(filename=file.filename, content_base64=file.content_base64 or ""),
+                actor,
+            )
+        except HTTPException as exc:
+            failed += 1
+            errors.append({"file": file.filename, "row": None, "message": str(exc.detail)})
+            continue
+        created += result["created"]
+        updated += result["updated"]
+        failed += result["failed"]
+        for error in result["errors"]:
+            errors.append({
+                "file": file.filename,
+                "row": error.get("row"),
+                "message": error.get("message", ""),
+            })
+
+    anchor_by_name: dict[str, AnchorModel] = {}
+    if image_files:
+        anchors = session.scalars(
+            select(AnchorModel).where(AnchorModel.tenant_key == tenant_key)
+        ).all()
+        for anchor in anchors:
+            anchor_by_name.setdefault(anchor.stage_name.strip().casefold(), anchor)
+        seen_images: set[str] = set()
+        for file in image_files:
+            try:
+                suffix = PurePath(file.filename).suffix.lower()
+                stem = PurePath(file.filename).stem.strip()
+                if not stem:
+                    _fail(400, "图片文件名不能为空")
+                if len(stem) > 128:
+                    _fail(400, "图片文件名对应的艺名不能超过 128 个字符")
+                key = stem.casefold()
+                if key in seen_images:
+                    _fail(400, "同一批图片中存在重名文件")
+                seen_images.add(key)
+                if file.data_url:
+                    photo_data = _clean_photo(file.data_url)
+                elif file.content_base64:
+                    try:
+                        raw = base64.b64decode(file.content_base64, validate=True)
+                    except (binascii.Error, ValueError):
+                        _fail(400, "图片内容无法识别")
+                        raise AssertionError("unreachable")
+                    if len(raw) > 2 * 1024 * 1024:
+                        _fail(400, "主播照片不能超过 2MB")
+                    mime_type = {
+                        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                        ".webp": "image/webp",
+                    }[suffix]
+                    photo_data = _clean_photo(
+                        f"data:{mime_type};base64,{base64.b64encode(raw).decode('ascii')}"
+                    )
+                else:
+                    _fail(400, "图片缺少内容")
+                    raise AssertionError("unreachable")
+                existing = anchor_by_name.get(key)
+                if existing is not None:
+                    existing.photo_data = photo_data
+                else:
+                    anchor = AnchorModel(
+                        tenant_key=tenant_key,
+                        anchor_id=new_id("anc"),
+                        stage_name=stem,
+                        real_name=None,
+                        gender="unknown",
+                        photo_data=photo_data,
+                        aliases=[],
+                        status="trial",
+                    )
+                    session.add(anchor)
+                    anchor_by_name[key] = anchor
+                    created += 1
+                photos += 1
+            except HTTPException as exc:
+                failed += 1
+                errors.append({"file": file.filename, "row": None, "message": str(exc.detail)})
+
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="anchors",
+        resource_type="anchor_batch_import",
+        resource_id="anchor-batch-import",
+        detail={
+            "files": len(payload.files),
+            "excel_files": len(excel_files),
+            "image_files": len(image_files),
+            "created": created,
+            "updated": updated,
+            "photos": photos,
+            "failed": failed,
+        },
+    )
+    session.commit()
+    return {
+        "created": created,
+        "updated": updated,
+        "photos": photos,
+        "failed": failed,
         "errors": errors[:100],
     }

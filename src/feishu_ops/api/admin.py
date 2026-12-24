@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from feishu_ops.admin import service
 from feishu_ops.admin.feishu import FeishuAdminClient
 from feishu_ops.admin.schemas import (
+    AnchorBatchImportRequest,
     AnchorCreateRequest,
     AnchorImportRequest,
     AnchorMappingConfirmRequest,
@@ -599,6 +600,15 @@ def create_admin_router(
     ) -> dict[str, Any]:
         require_admin_role(user)
         return service.import_anchors(session, user.tenant_key, payload, user)
+
+    @admin_router.post("/anchors/import-batch")
+    def admin_import_anchor_files(
+        payload: AnchorBatchImportRequest,
+        session: Session = Depends(db_session),
+        user: UserModel = Depends(current_user),
+    ) -> dict[str, Any]:
+        require_admin_role(user)
+        return service.import_anchor_files(session, user.tenant_key, payload, user)
 
     @admin_router.get("/anchors/{anchor_id}/photo")
     def admin_anchor_photo(
