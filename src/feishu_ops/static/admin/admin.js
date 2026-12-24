@@ -19,6 +19,10 @@ const esc = (value) => String(value == null ? '' : value)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+function roleLabel(role) {
+  return role === 'director' ? '总监' : role === 'supervisor' ? '运营主管' : '运营';
+}
+
 function toast(message, kind = '') {
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
@@ -92,7 +96,12 @@ function bindCopy(root) {
 async function renderLogin() {
   const params = new URLSearchParams(location.search);
   let notice = '';
-  if (params.get('error')) notice = `<div class="alert alert-error">登录或绑定失败：${esc(params.get('error'))}</div>`;
+  if (params.get('error')) {
+    const errorText = params.get('error') === 'admin_only'
+      ? '后台仅对总监和运营主管开放，运营账号请使用飞书机器人。'
+      : params.get('error');
+    notice = `<div class="alert alert-error">${params.get('error') === 'admin_only' ? esc(errorText) : `登录或绑定失败：${esc(errorText)}`}</div>`;
+  }
   if (params.get('bound')) notice = '<div class="alert alert-info">飞书账号绑定成功。</div>';
   const cfg = state.config || { platform_login: false, dev_login: false, feishu_oauth: false };
   app.innerHTML = `
@@ -250,8 +259,8 @@ function navItems() {
   const items = [
     ['dashboard', '工作台'], ['teams', '团队管理'], ['anchors', '主播管理'],
   ];
-  if (state.me.role === 'director') items.push(['users', '用户管理']);
-  items.push(['permissions', '权限管理']);
+  if (state.me.role === 'director' || state.me.role === 'supervisor') items.push(['users', '用户管理']);
+  if (state.me.role === 'director') items.push(['permissions', '权限管理']);
   if (state.me.role === 'director') items.push(['audit', '审计日志']);
   return items;
 }
@@ -263,7 +272,7 @@ async function renderShell() {
         <div class="brand"><img class="brand-logo" src="/admin/static/logo.png" alt="Baby Show Media 宝宝秀传媒" /><span class="brand-divider"></span><span class="brand-title">飞书运营后台</span></div>
         <div class="topbar-right">
           <span>公司：<strong>${esc(state.me.tenant_name || state.me.tenant_key)}</strong></span>
-          <span>${esc(state.me.name)}（${state.me.role === 'director' ? '总监' : '运营'}）</span>
+          <span>${esc(state.me.name)}（${roleLabel(state.me.role)}）</span>
           <button class="btn btn-small" id="logout-btn">退出</button>
         </div>
       </div>
@@ -320,7 +329,7 @@ async function renderDashboard(main) {
     <div class="stat-grid">
       <div class="stat" data-go="teams"><div class="num">${teams.length}</div><div class="label">团队</div></div>
       <div class="stat" data-go="anchors"><div class="num">${anchors.length}</div><div class="label">主播</div></div>
-      <div class="stat" data-go="${state.me.role === 'director' ? 'users' : 'permissions'}"><div class="num">${unbound}</div><div class="label">未绑定飞书用户</div></div>
+      <div class="stat" data-go="users"><div class="num">${unbound}</div><div class="label">未绑定飞书用户</div></div>
     </div>
     <div class="card">
       <h3 style="margin-top:0">快捷操作</h3>
@@ -373,11 +382,19 @@ async function renderDashboard(main) {
 }
 
 // ---------------------------------------------------------------- users
-function userFormHtml(user, directors, isEdit) {
+function userFormHtml(user, managers, isEdit) {
+  const isSupervisorViewer = state.me.role === 'supervisor';
+  const roleDisabled = (isEdit && user.user_id === state.me.user_id) || isSupervisorViewer;
+  const selectedRole = user ? user.role : 'operator';
+  const defaultManager = ((managers.find((m) => m.role === 'director') || managers[0] || {}).user_id) || '';
+  const selectedManager = user && user.manager_id ? user.manager_id : defaultManager;
+  const roleOptions = isSupervisorViewer
+    ? '<option value="operator" selected>运营</option>'
+    : `<option value="operator"${selectedRole === 'operator' ? ' selected' : ''}>运营</option><option value="supervisor"${selectedRole === 'supervisor' ? ' selected' : ''}>运营主管</option><option value="director"${selectedRole === 'director' ? ' selected' : ''}>总监</option>`;
   return `
     ${formField('姓名', `<input id="user-name" type="text" value="${esc(user ? user.name : '')}" />`, true)}
-    ${formField('角色', `<select id="user-role"${isEdit && user.user_id === state.me.user_id ? ' disabled' : ''}><option value="operator"${!isEdit || user.role === 'operator' ? ' selected' : ''}>运营</option><option value="director"${isEdit && user.role === 'director' ? ' selected' : ''}>总监</option></select>`, true, isEdit && user.user_id === state.me.user_id ? '不能修改自己的角色' : '总监也可以指定其他人为总监')}
-    ${formField('所属总监', `<div id="user-manager-field"><select id="user-manager">${options(directors.map((d) => ({ value: d.user_id, label: d.name })), user ? user.manager_id : (directors[0] && directors[0].user_id))}</select></div>`, false, '运营必须归属一位总监；总监不需要')}
+    ${formField('角色', `<select id="user-role"${roleDisabled ? ' disabled' : ''}>${roleOptions}</select>`, true, isSupervisorViewer ? '运营主管只能新建运营' : (isEdit && user.user_id === state.me.user_id ? '不能修改自己的角色' : '可设置运营、运营主管、总监'))}
+    ${formField('所属上级', `<div id="user-manager-field"><select id="user-manager">${options(managers.map((m) => ({ value: m.user_id, label: `${m.name}（${roleLabel(m.role)}）` })), selectedManager, '请选择上级')}</select></div>`, false, '运营可归属总监或运营主管；运营主管归属总监')}
     ${isEdit ? formField('状态', `<select id="user-status"><option value="active"${user.status === 'active' ? ' selected' : ''}>启用</option><option value="disabled"${user.status === 'disabled' ? ' selected' : ''}>停用</option></select>`) : ''}
     ${formField('飞书账号', `<div style="display:flex;gap:8px"><input id="user-openid" type="text" value="${esc(user ? user.feishu_open_id || '' : '')}" placeholder="可从飞书通讯录选择" /><button type="button" class="btn" id="pick-feishu-btn">从飞书选择</button></div>`, false, '从飞书通讯录选择后会自动填入姓名和 open_id')}
   `;
@@ -429,34 +446,37 @@ function openFeishuPicker(formMask) {
 async function renderUsers(main) {
   const users = await api('/api/admin/users');
   state.users = users;
-  const directors = users.filter((u) => u.role === 'director');
+  const isDirector = state.me.role === 'director';
+  const isSupervisor = state.me.role === 'supervisor';
+  const managers = users.filter((u) => u.role === 'director' || u.role === 'supervisor');
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 用户管理</div><h2>用户管理</h2></div>
-      <button class="btn btn-primary" id="create-user-btn">+ 新增用户</button></div>
+      <button class="btn btn-primary" id="create-user-btn">${isSupervisor ? '+ 新增运营' : '+ 新增用户'}</button></div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>姓名</th><th>角色</th><th>所属总监</th><th>负责团</th><th>飞书账号</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>姓名</th><th>角色</th><th>所属上级</th><th>负责团</th><th>飞书账号</th><th>状态</th>${isDirector ? '<th>操作</th>' : ''}</tr></thead>
       <tbody>${users.map((u) => {
-        const manager = users.find((x) => x.user_id === u.manager_id);
+        const managerName = u.manager_name || ((users.find((x) => x.user_id === u.manager_id) || {}).name) || '';
         return `<tr>
           <td>${esc(u.name)}</td>
-          <td><span class="tag ${u.role === 'director' ? 'tag-blue' : ''}">${u.role === 'director' ? '总监' : '运营'}</span></td>
-          <td>${esc(manager ? manager.name : (u.role === 'director' ? '—' : '未设置'))}</td>
+          <td><span class="tag ${u.role === 'director' ? 'tag-blue' : u.role === 'supervisor' ? 'tag-orange' : ''}">${roleLabel(u.role)}</span></td>
+          <td>${esc(managerName || (u.role === 'director' ? '—' : '未设置'))}</td>
           <td>${u.managed_teams.length ? u.managed_teams.map((t) => `<span class="chip">${esc(t.name)}</span>`).join(' ') : '<span class="muted">—</span>'}</td>
           <td>${u.feishu_bound ? `<span class="mono">${esc((u.feishu_open_id || '').slice(0, 8))}***</span>` : '<span class="tag tag-orange">未绑定</span>'}</td>
           <td><span class="tag ${u.status === 'active' ? 'tag-green' : 'tag-red'}">${u.status === 'active' ? '启用' : '停用'}</span></td>
-          <td><div class="actions">
+          ${isDirector ? `<td><div class="actions">
             <button class="btn-link" data-edit-user="${esc(u.user_id)}">编辑</button>
             ${u.role !== 'director' ? `<button class="btn-link" data-bind-user="${esc(u.user_id)}">绑定飞书</button>` : ''}
             ${u.feishu_bound ? `<button class="btn-link" data-unbind-user="${esc(u.user_id)}">解绑</button>` : ''}
             ${u.role !== 'director' && u.user_id !== state.me.user_id ? `<button class="btn-link" data-delete-user="${esc(u.user_id)}">删除</button>` : ''}
-          </div></td></tr>`;
+          </div></td>` : ''}
+        </tr>`;
       }).join('')}</tbody></table></div>
       ${users.length ? '' : '<div class="empty">还没有用户</div>'}</div>`;
 
   const openUserForm = (user) => {
-    const mask = modal(`<div class="drawer-head"><h3>${user ? '编辑用户' : '新增用户'}</h3><button class="close-btn" data-close>×</button></div>
+    const mask = modal(`<div class="drawer-head"><h3>${user ? '编辑用户' : (isSupervisor ? '新增运营' : '新增用户')}</h3><button class="close-btn" data-close>×</button></div>
       <form id="user-form" style="display:flex;flex-direction:column;height:100%">
-        <div class="drawer-body">${userFormHtml(user, directors, !!user)}</div>
+        <div class="drawer-body">${userFormHtml(user, managers, !!user)}</div>
         <div class="drawer-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
       </form>`);
     closeOn(mask, '[data-close]');
@@ -464,21 +484,34 @@ async function renderUsers(main) {
     if (pickBtn) pickBtn.addEventListener('click', () => openFeishuPicker(mask));
     const roleSelectEl = mask.querySelector('#user-role');
     const managerField = mask.querySelector('#user-manager-field');
+    const managerSelect = mask.querySelector('#user-manager');
     const syncManagerVisibility = () => {
-      if (managerField) managerField.style.display = roleSelectEl && roleSelectEl.value === 'director' ? 'none' : '';
+      if (!managerField || !managerSelect) return;
+      const role = roleSelectEl ? roleSelectEl.value : 'operator';
+      const hide = isSupervisor || role === 'director';
+      managerField.style.display = hide ? 'none' : '';
+      if (hide) return;
+      const current = managerSelect.value;
+      const allowed = managers.filter((m) => (
+        role === 'supervisor' ? m.role === 'director' : (m.role === 'director' || m.role === 'supervisor')
+      ));
+      managerSelect.innerHTML = options(
+        allowed.map((m) => ({ value: m.user_id, label: `${m.name}（${roleLabel(m.role)}）` })),
+        current || ((allowed[0] || {}).user_id) || '',
+        '请选择上级',
+      );
     };
     if (roleSelectEl) roleSelectEl.addEventListener('change', syncManagerVisibility);
     syncManagerVisibility();
     mask.querySelector('#user-form').addEventListener('submit', async (event) => {
       event.preventDefault();
-      const role = roleSelectEl ? roleSelectEl.value : 'operator';
+      const role = roleSelectEl ? roleSelectEl.value : (user ? user.role : 'operator');
       const payload = {
         name: mask.querySelector('#user-name').value.trim(),
         feishu_open_id: mask.querySelector('#user-openid').value.trim() || null,
       };
       if (roleSelectEl) payload.role = role;
-      if (role === 'operator') {
-        const managerSelect = mask.querySelector('#user-manager');
+      if (!isSupervisor && role !== 'director') {
         payload.manager_id = managerSelect ? managerSelect.value || null : null;
       }
       try {
@@ -496,39 +529,43 @@ async function renderUsers(main) {
   };
 
   document.getElementById('create-user-btn').addEventListener('click', () => openUserForm(null));
-  main.querySelectorAll('[data-edit-user]').forEach((btn) => btn.addEventListener('click', () => openUserForm(users.find((u) => u.user_id === btn.dataset.editUser))));
-  main.querySelectorAll('[data-bind-user]').forEach((btn) => btn.addEventListener('click', async () => {
-    try {
-      const data = await api(`/api/admin/users/${btn.dataset.bindUser}/bind-link`, { method: 'POST' });
-      const mask = modal(`<h3>飞书绑定链接</h3>
-        <p class="muted">把下面的链接发给该用户，链接 15 分钟内有效；对方用飞书授权后自动绑定。</p>
-        <pre class="detail" id="bind-url">${esc(data.url)}</pre>
-        <div class="modal-foot"><button class="btn" data-close>关闭</button><button class="btn btn-primary" data-copy="${esc(data.url)}">复制链接</button></div>`, true);
-      closeOn(mask, '[data-close]');
-      bindCopy(mask);
-    } catch (err) { toast(err.message, 'error'); }
-  }));
-  main.querySelectorAll('[data-unbind-user]').forEach((btn) => btn.addEventListener('click', async () => {
-    if (!window.confirm('解绑后该用户无法登录后台和接收飞书卡片，确认解绑？')) return;
-    try {
-      await api(`/api/admin/users/${btn.dataset.unbindUser}/unbind`, { method: 'POST' });
-      toast('已解绑', 'success');
-      renderUsers(main);
-    } catch (err) { toast(err.message, 'error'); }
-  }));
-  main.querySelectorAll('[data-delete-user]').forEach((btn) => btn.addEventListener('click', async () => {
-    if (!window.confirm('确认删除该用户？删除后不可恢复；如仍负责团队需先转交。')) return;
-    try {
-      await api(`/api/admin/users/${btn.dataset.deleteUser}`, { method: 'DELETE' });
-      toast('用户已删除', 'success');
-      renderUsers(main);
-    } catch (err) { toast(err.message, 'error'); }
-  }));
+  if (isDirector) {
+    main.querySelectorAll('[data-edit-user]').forEach((btn) => btn.addEventListener('click', () => openUserForm(users.find((u) => u.user_id === btn.dataset.editUser))));
+    main.querySelectorAll('[data-bind-user]').forEach((btn) => btn.addEventListener('click', async () => {
+      try {
+        const data = await api(`/api/admin/users/${btn.dataset.bindUser}/bind-link`, { method: 'POST' });
+        const mask = modal(`<h3>飞书绑定链接</h3>
+          <p class="muted">把下面的链接发给该用户，链接 15 分钟内有效；对方用飞书授权后自动绑定。</p>
+          <pre class="detail" id="bind-url">${esc(data.url)}</pre>
+          <div class="modal-foot"><button class="btn" data-close>关闭</button><button class="btn btn-primary" data-copy="${esc(data.url)}">复制链接</button></div>`, true);
+        closeOn(mask, '[data-close]');
+        bindCopy(mask);
+      } catch (err) { toast(err.message, 'error'); }
+    }));
+    main.querySelectorAll('[data-unbind-user]').forEach((btn) => btn.addEventListener('click', async () => {
+      if (!window.confirm('解绑后该用户无法登录后台和接收飞书卡片，确认解绑？')) return;
+      try {
+        await api(`/api/admin/users/${btn.dataset.unbindUser}/unbind`, { method: 'POST' });
+        toast('已解绑', 'success');
+        renderUsers(main);
+      } catch (err) { toast(err.message, 'error'); }
+    }));
+    main.querySelectorAll('[data-delete-user]').forEach((btn) => btn.addEventListener('click', async () => {
+      if (!window.confirm('确认删除该用户？删除后不可恢复；如仍负责团队需先转交。')) return;
+      try {
+        await api(`/api/admin/users/${btn.dataset.deleteUser}`, { method: 'DELETE' });
+        toast('已删除', 'success');
+        renderUsers(main);
+      } catch (err) { toast(err.message, 'error'); }
+    }));
+  }
 }
 
 // ---------------------------------------------------------------- teams
 function teamFormHtml(team, users, chats = [], chatError = '') {
-  const operators = users.filter((u) => u.role === 'operator' && u.status === 'active');
+  const operators = users.filter((u) => (
+    u.status === 'active' && (u.role === 'operator' || u.role === 'supervisor')
+  ));
   const noOperators = operators.length === 0;
   const currentChat = team ? team.reminder_chat_id || '' : '';
   const chatOptions = chats.map((c) => ({ value: c.chat_id, label: `${c.name}（${c.chat_id}）` }));
@@ -544,7 +581,7 @@ function teamFormHtml(team, users, chats = [], chatError = '') {
     ${formField('团名', `<input id="team-name" type="text" value="${esc(team ? team.name : '')}" />`, true)}
     ${formField('直播间', `<input id="team-live-room" type="text" value="${esc(team && team.live_room ? team.live_room : '')}" placeholder="直播间名称或房间号" />`)}
     ${formField('班次', `<select id="team-shift">${options([{ value: '白班', label: '白班' }, { value: '晚班', label: '晚班' }], team ? (team.shift || '') : '', '请选择班次')}</select>`)}
-    ${formField('带团运营', `<select id="team-owner"${noOperators ? ' disabled' : ''}>${options(operators.map((u) => ({ value: u.user_id, label: u.name })), team ? team.owner_operator_id : '', '请选择带团运营')}</select>`, true, noOperators ? '需要先创建运营人员' : '一个团只能有一个带团运营（运营）')}
+    ${formField('带团运营', `<select id="team-owner"${noOperators ? ' disabled' : ''}>${options(operators.map((u) => ({ value: u.user_id, label: `${u.name}（${roleLabel(u.role)}）` })), team ? team.owner_operator_id : '', '请选择带团运营')}</select>`, true, noOperators ? '需要先创建运营人员' : '一个团只能有一个带团运营（运营或运营主管）')}
     ${chatField}
     ${formField('状态', `<select id="team-active"><option value="true"${!team || team.active ? ' selected' : ''}>启用</option><option value="false"${team && !team.active ? ' selected' : ''}>停用</option></select>`)}
   `;
@@ -553,13 +590,14 @@ function teamFormHtml(team, users, chats = [], chatError = '') {
 async function renderTeams(main) {
   const [teams, users] = await Promise.all([
     api('/api/admin/teams'),
-    state.me.role === 'director' ? api('/api/admin/users') : Promise.resolve([]),
+    state.me.role === 'director' || state.me.role === 'supervisor' ? api('/api/admin/users') : Promise.resolve([]),
   ]);
   state.teams = teams;
-  const canEdit = state.me.role === 'director';
+  const canEdit = state.me.role === 'director' || state.me.role === 'supervisor';
+  const canCreate = state.me.role === 'director';
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 团队管理</div><h2>团队管理</h2></div>
-      ${canEdit ? '<button class="btn btn-primary" id="create-team-btn">+ 新增团队</button>' : ''}</div>
+      ${canCreate ? '<button class="btn btn-primary" id="create-team-btn">+ 新增团队</button>' : ''}</div>
     <div class="card"><div class="table-wrap"><table>
       <thead><tr><th>团名</th><th>直播间</th><th>班次</th><th>带团运营</th><th>飞书群</th><th>主播数</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>${teams.map((t) => `<tr>
@@ -607,7 +645,7 @@ async function renderTeams(main) {
   };
 
   if (canEdit) {
-    document.getElementById('create-team-btn').addEventListener('click', () => openTeamForm(null));
+    if (canCreate) document.getElementById('create-team-btn').addEventListener('click', () => openTeamForm(null));
     main.querySelectorAll('[data-team-edit]').forEach((btn) => btn.addEventListener('click', () => openTeamForm(teams.find((t) => t.team_id === btn.dataset.teamEdit))));
   }
   main.querySelectorAll('[data-team-detail]').forEach((btn) => btn.addEventListener('click', () => {
@@ -621,7 +659,7 @@ async function renderTeamDetail(main) {
   const teamId = state.selectedTeamId;
   if (!teamId) { state.view = 'teams'; return renderView(); }
   const team = await api(`/api/admin/teams/${teamId}`);
-  const canEdit = state.me.role === 'director';
+  const canEdit = state.me.role === 'director' || state.me.role === 'supervisor';
   const allAnchors = canEdit ? await api('/api/admin/anchors') : [];
   main.innerHTML = `
     <div class="page-head">
@@ -852,7 +890,7 @@ function anchorFormHtml(anchor) {
 async function renderAnchors(main) {
   const anchors = await api('/api/admin/anchors');
   state.anchors = anchors;
-  const canEdit = state.me.role === 'director';
+  const canEdit = state.me.role === 'director' || state.me.role === 'supervisor';
   const filters = state.anchorFilters || { stage: '', real: '', team: '', status: '' };
   const teamNames = [...new Set(anchors.flatMap((a) => (a.teams || []).map((t) => t.name)))].sort();
   main.innerHTML = `

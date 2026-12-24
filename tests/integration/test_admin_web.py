@@ -243,23 +243,13 @@ async def test_admin_web_full_flow(tmp_path) -> None:
         actions = [item["action"] for item in audit.json()]
         assert "manage" in actions
 
+    # Operators cannot access the web admin at all.
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as operator_client:
-        csrf = await login_user(operator_client, "tenant-1", operator["user_id"])
-        teams = await operator_client.get("/api/admin/teams")
-        assert teams.status_code == 200, teams.text
-        assert [t["team_id"] for t in teams.json()] == [team["team_id"]]
-
-        # Operator cannot create anchors (director-only management).
-        denied = await operator_client.post(
-            "/api/admin/anchors",
-            headers=auth_headers(csrf),
-            json={"stage_name": "无权"},
+        denied_login = await operator_client.post(
+            "/api/auth/dev-login",
+            json={"tenant_key": "tenant-1", "user_id": operator["user_id"]},
         )
-        assert denied.status_code == 403
-
-        # Operator can confirm mapping for their own team because anchors:confirm is a default.
-        pending = await operator_client.get("/api/admin/anchor-mappings/pending")
-        assert pending.status_code == 200
+        assert denied_login.status_code == 403
 
     with factory() as session:
         team_row = session.get(PiTeamModel, ("tenant-1", team["team_id"]))
@@ -625,3 +615,146 @@ async def test_sensitive_permissions_switches(tmp_path) -> None:
         # Basic permissions remain available without the sensitive switch.
         assert admin_service.can(session, user, "sessions", "read", team["team_id"])
         assert admin_service.can(session, user, "anchors", "read", team["team_id"])
+
+
+@pytest.mark.asyncio
+async def test_supervisor_role_scope(tmp_path) -> None:
+    factory = session_factory(tmp_path / "supervisor.db")
+    app = create_app(settings(), admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        csrf = await login_platform(client)
+        created = await client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={"name": "公司S", "tenant_key": "tenant-s", "director_name": "总监S"},
+        )
+        assert created.status_code == 200
+        director_id = created.json()["director"]["user_id"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-s", director_id)
+        supervisor = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "主管S", "role": "supervisor"},
+            )
+        ).json()
+        assert supervisor["role"] == "supervisor"
+        assert supervisor["manager_id"] == director_id
+
+        other = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "其他运营"},
+            )
+        ).json()
+        own_team = (
+            await director.post(
+                "/api/admin/teams",
+                headers=auth_headers(csrf),
+                json={"name": "主管自己的团", "owner_operator_id": supervisor["user_id"]},
+            )
+        ).json()
+        other_team = (
+            await director.post(
+                "/api/admin/teams",
+                headers=auth_headers(csrf),
+                json={"name": "其他团", "owner_operator_id": other["user_id"]},
+            )
+        ).json()
+        director_team = (
+            await director.post(
+                "/api/admin/teams",
+                headers=auth_headers(csrf),
+                json={"name": "主管自己名下团", "owner_operator_id": supervisor["user_id"]},
+            )
+        ).json()
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as supervisor_client:
+        csrf = await login_user(supervisor_client, "tenant-s", supervisor["user_id"])
+        operator_response = await supervisor_client.post(
+            "/api/admin/users",
+            headers=auth_headers(csrf),
+            json={"name": "主管的运营"},
+        )
+        assert operator_response.status_code == 200, operator_response.text
+        operator = operator_response.json()
+        assert operator["role"] == "operator"
+        assert operator["manager_id"] == supervisor["user_id"]
+
+        # Supervisor cannot create another supervisor or director.
+        denied_role = await supervisor_client.post(
+            "/api/admin/users",
+            headers=auth_headers(csrf),
+            json={"name": "越权主管", "role": "supervisor"},
+        )
+        assert denied_role.status_code == 403
+
+        users = await supervisor_client.get("/api/admin/users")
+        assert users.status_code == 200, users.text
+        user_ids = {item["user_id"] for item in users.json()}
+        assert user_ids == {supervisor["user_id"], operator["user_id"]}
+
+        # Put the managed operator in charge of the second team.
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as director2:
+            csrf2 = await login_user(director2, "tenant-s", director_id)
+            managed_team = await director2.patch(
+                f"/api/admin/teams/{own_team['team_id']}",
+                headers=auth_headers(csrf2),
+                json={"owner_operator_id": operator["user_id"]},
+            )
+            assert managed_team.status_code == 200, managed_team.text
+
+        teams = await supervisor_client.get("/api/admin/teams")
+        assert teams.status_code == 200, teams.text
+        visible = {item["team_id"] for item in teams.json()}
+        assert visible == {own_team["team_id"], director_team["team_id"]}
+        assert other_team["team_id"] not in visible
+
+        # Supervisor can create anchors and edit teams in scope.
+        anchor_response = await supervisor_client.post(
+            "/api/admin/anchors",
+            headers=auth_headers(csrf),
+            json={"stage_name": "主管新建主播", "gender": "male"},
+        )
+        assert anchor_response.status_code == 200, anchor_response.text
+        anchor = anchor_response.json()
+        edited_team = await supervisor_client.patch(
+            f"/api/admin/teams/{director_team['team_id']}",
+            headers=auth_headers(csrf),
+            json={"shift": "白班", "live_room": "主管直播间"},
+        )
+        assert edited_team.status_code == 200, edited_team.text
+        assert edited_team.json()["shift"] == "白班"
+
+        # Out-of-scope team and director-only features are denied.
+        denied_team = await supervisor_client.patch(
+            f"/api/admin/teams/{other_team['team_id']}",
+            headers=auth_headers(csrf),
+            json={"live_room": "越权"},
+        )
+        assert denied_team.status_code == 403
+        denied_permissions = await supervisor_client.get("/api/admin/sensitive-permissions")
+        assert denied_permissions.status_code == 403
+        denied_audit = await supervisor_client.get("/api/admin/audit-logs")
+        assert denied_audit.status_code == 403
+        denied_edit = await supervisor_client.patch(
+            f"/api/admin/users/{operator['user_id']}",
+            headers=auth_headers(csrf),
+            json={"name": "越权修改"},
+        )
+        assert denied_edit.status_code == 403
+        denied_team_create = await supervisor_client.post(
+            "/api/admin/teams",
+            headers=auth_headers(csrf),
+            json={"name": "越权团", "owner_operator_id": supervisor["user_id"]},
+        )
+        assert denied_team_create.status_code == 403
+
+    with factory() as session:
+        saved = session.get(AnchorModel, ("tenant-s", anchor["anchor_id"]))
+        assert saved is not None

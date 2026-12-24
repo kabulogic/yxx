@@ -74,6 +74,8 @@ def create_admin_router(
         user = session.get(UserModel, (principal.tenant_key, principal.user_id))
         if user is None or user.status != "active":
             raise HTTPException(status_code=401, detail="账号已失效")
+        if user.role not in service.ADMIN_ROLES:
+            raise HTTPException(status_code=403, detail="后台仅对总监和运营主管开放")
         return user
 
     def platform_principal(principal: Principal = Depends(current_principal)) -> Principal:
@@ -89,6 +91,10 @@ def create_admin_router(
     def require_director(user: UserModel) -> None:
         if user.role != "director":
             raise HTTPException(status_code=403, detail="仅总监可执行该操作")
+
+    def require_admin_role(user: UserModel) -> None:
+        if user.role not in service.ADMIN_ROLES:
+            raise HTTPException(status_code=403, detail="后台仅对总监和运营主管开放")
 
     def require_team_access(session: Session, user: UserModel, team_id: str) -> None:
         if user.role == "director":
@@ -194,6 +200,8 @@ def create_admin_router(
         user = session.get(UserModel, (principal.tenant_key, principal.user_id))
         if user is None or user.status != "active":
             raise HTTPException(status_code=401, detail="账号已失效")
+        if user.role not in service.ADMIN_ROLES:
+            raise HTTPException(status_code=403, detail="后台仅对总监和运营主管开放")
         tenant = session.get(TenantModel, user.tenant_key)
         data = user_payload(user)
         data["csrf_token"] = principal.csrf
@@ -269,6 +277,8 @@ def create_admin_router(
                 resource_id=user.user_id,
             )
             session.commit()
+            if user.role not in service.ADMIN_ROLES:
+                return RedirectResponse("/admin/?bound=1", status_code=302)
             token, _ = make_user_token(user)
             response = RedirectResponse("/admin/?bound=1", status_code=302)
             set_cookie(response, token)
@@ -290,6 +300,8 @@ def create_admin_router(
             user = service.authenticate_user_by_open_id(session, tenant_key, open_id)
         if user is None:
             return RedirectResponse("/admin/?error=unbound", status_code=302)
+        if user.role not in service.ADMIN_ROLES:
+            return RedirectResponse("/admin/?error=admin_only", status_code=302)
         token, _ = make_user_token(user)
         response = RedirectResponse("/admin/", status_code=302)
         set_cookie(response, token)
@@ -299,7 +311,9 @@ def create_admin_router(
     def dev_users(session: Session = Depends(db_session)) -> list[dict[str, Any]]:
         if not settings.admin_dev_login:
             raise HTTPException(status_code=404, detail="未开启开发登录")
-        users = session.query(UserModel).filter(UserModel.status == "active").all()
+        users = session.query(UserModel).filter(
+            UserModel.status == "active", UserModel.role.in_(list(service.ADMIN_ROLES)),
+        ).all()
         tenants = {tenant.tenant_key: tenant for tenant in session.query(TenantModel).all()}
         return [
             {
@@ -320,6 +334,8 @@ def create_admin_router(
         user = session.get(UserModel, (payload.tenant_key, payload.user_id))
         if user is None or user.status != "active":
             raise HTTPException(status_code=401, detail="用户不存在或已停用")
+        if user.role not in service.ADMIN_ROLES:
+            raise HTTPException(status_code=403, detail="后台仅对总监和运营主管开放")
         token, principal = make_user_token(user)
         set_cookie(response, token)
         data = user_payload(user)
@@ -399,8 +415,12 @@ def create_admin_router(
         user: UserModel = Depends(current_user),
     ) -> list[dict[str, Any]]:
         users = service.list_users(session, user.tenant_key)
-        if user.role != "director":
-            users = [item for item in users if item["user_id"] == user.user_id]
+        if user.role == "supervisor":
+            users = [
+                item for item in users
+                if item["user_id"] == user.user_id
+                or (item["role"] == "operator" and item["manager_id"] == user.user_id)
+            ]
         return users
 
     @admin_router.post("/users")
@@ -409,7 +429,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         return service.create_user(session, user.tenant_key, payload, user)
 
     @admin_router.patch("/users/{user_id}")
@@ -498,7 +518,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_team_access(session, user, team_id)
         return service.update_team(
             session,
             user.tenant_key,
@@ -515,7 +535,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_team_access(session, user, team_id)
         return service.add_team_anchor(session, user.tenant_key, team_id, payload, user)
 
     @admin_router.patch("/teams/{team_id}/anchor/{anchor_id}")
@@ -526,7 +546,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_team_access(session, user, team_id)
         return service.update_team_anchor(
             session,
             user.tenant_key,
@@ -544,7 +564,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_team_access(session, user, team_id)
         return service.bind_chat(session, user.tenant_key, team_id, payload.chat_id, user)
 
     @admin_router.delete("/teams/{team_id}/bind-chat")
@@ -553,7 +573,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_team_access(session, user, team_id)
         return service.unbind_chat(session, user.tenant_key, team_id, user)
 
     # ---------------------------------------------------------------- anchors
@@ -563,7 +583,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> Response:
-        accessible = None if user.role == "director" else service.accessible_team_ids(session, user)
+        accessible = None if user.role in service.ADMIN_ROLES else service.accessible_team_ids(session, user)
         raw, mime_type = service.get_anchor_photo(
             session, user.tenant_key, anchor_id, accessible,
         )
@@ -577,7 +597,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> list[dict[str, Any]]:
-        accessible = None if user.role == "director" else service.accessible_team_ids(session, user)
+        accessible = None if user.role in service.ADMIN_ROLES else service.accessible_team_ids(session, user)
         return service.list_anchors(session, user.tenant_key, accessible)
 
     @admin_router.post("/anchors")
@@ -586,7 +606,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         return service.create_anchor(session, user.tenant_key, payload, user)
 
     @admin_router.patch("/anchors/{anchor_id}")
@@ -596,7 +616,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         return service.update_anchor(
             session,
             user.tenant_key,
@@ -638,14 +658,15 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         return service.create_anchor_from_mapping(session, user.tenant_key, payload, user)
 
     # ---------------------------------------------------------------- permissions
     @admin_router.get("/permissions/defaults")
     def admin_permission_defaults(
-        _: UserModel = Depends(current_user),
+        user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
+        require_director(user)
         return {
             "datasets": list(service.DATASETS),
             "actions": list(service.ACTIONS),
@@ -660,9 +681,8 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
+        require_director(user)
         items = service.list_operator_sensitive_permissions(session, user.tenant_key)
-        if user.role != "director":
-            items = [item for item in items if item["user_id"] == user.user_id]
         return {"operators": items, "labels": service.SENSITIVE_DATASETS}
 
     @admin_router.get("/users/{user_id}/sensitive-permissions")
@@ -671,8 +691,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        if user.role != "director" and user.user_id != user_id:
-            raise HTTPException(status_code=403, detail="无权查看该用户权限")
+        require_director(user)
         target = session.get(UserModel, (user.tenant_key, user_id))
         if target is None:
             raise HTTPException(status_code=404, detail="用户不存在")
@@ -709,8 +728,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        if user.role != "director" and user.user_id != user_id:
-            raise HTTPException(status_code=403, detail="无权查看该用户权限")
+        require_director(user)
         target = session.get(UserModel, (user.tenant_key, user_id))
         if target is None:
             raise HTTPException(status_code=404, detail="用户不存在")
@@ -779,7 +797,7 @@ def create_admin_router(
     def admin_feishu_chats(
         user: UserModel = Depends(current_user),
     ) -> list[dict[str, Any]]:
-        require_director(user)
+        require_admin_role(user)
         return service.list_chats(FeishuAdminClient(settings))
 
     @admin_router.get("/feishu/users")
@@ -787,7 +805,7 @@ def create_admin_router(
         query: str = "",
         user: UserModel = Depends(current_user),
     ) -> list[dict[str, Any]]:
-        require_director(user)
+        require_admin_role(user)
         return service.list_feishu_users(FeishuAdminClient(settings), query)
 
     @admin_router.post("/feishu/chats/{chat_id}/test-message")

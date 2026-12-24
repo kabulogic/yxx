@@ -51,7 +51,8 @@ from feishu_ops.persistence.models import (
 )
 from feishu_ops.skills.operations import TIER_LABELS
 
-ROLES = frozenset({"director", "operator"})
+ROLES = frozenset({"director", "supervisor", "operator"})
+ADMIN_ROLES = frozenset({"director", "supervisor"})
 USER_STATUSES = frozenset({"active", "disabled"})
 ANCHOR_STATUSES = frozenset({"trial", "active", "suspended", "terminated"})
 GENDERS = frozenset({"male", "female", "unknown"})
@@ -213,6 +214,10 @@ def can(
         return False
     if user.role == "director":
         return True
+    if user.role == "supervisor":
+        if action == "approve":
+            return False
+        return team_id in accessible_team_ids(session, user)
     default_actions = DEFAULT_OPERATOR_PERMISSIONS.get(dataset, ())
     if action in default_actions and _is_team_owner(session, user, team_id):
         return True
@@ -243,6 +248,19 @@ def accessible_team_ids(session: Session, user: UserModel) -> list[str]:
         return []
     if user.role == "director":
         return all_ids
+    if user.role == "supervisor":
+        managed = set(session.scalars(
+            select(UserModel.user_id).where(
+                UserModel.tenant_key == user.tenant_key,
+                UserModel.manager_id == user.user_id,
+                UserModel.role == "operator",
+                UserModel.status == "active",
+            )
+        ).all())
+        return sorted({
+            team.team_id for team in teams
+            if team.owner_operator_id == user.user_id or team.owner_operator_id in managed
+        })
     accessible = {team.team_id for team in teams if team.owner_operator_id == user.user_id}
     grants = session.scalars(
         select(PermissionGrantModel).where(
@@ -593,20 +611,32 @@ def list_users(session: Session, tenant_key: str) -> list[dict[str, Any]]:
     teams = session.scalars(
         select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
     ).all()
-    return [_user_to_dict(user, list(teams)) for user in users]
+    names = {user.user_id: user.name for user in users}
+    result = []
+    for user in users:
+        item = _user_to_dict(user, list(teams))
+        item["manager_name"] = names.get(user.manager_id) if user.manager_id else None
+        result.append(item)
+    return result
 
 
 def create_user(
     session: Session, tenant_key: str, payload: UserCreateRequest, actor: UserModel
 ) -> dict[str, Any]:
     _tenant_or_404(session, tenant_key)
+    if actor.role not in ADMIN_ROLES:
+        _fail(403, "仅总监和运营主管可以新建用户")
     if payload.role not in ROLES:
-        _fail(400, "角色只能是 director 或 operator")
+        _fail(400, "角色只能是 director、supervisor 或 operator")
+    if actor.role == "supervisor" and payload.role != "operator":
+        _fail(403, "运营主管只能新建运营")
     if payload.feishu_open_id and _open_id_in_use(session, tenant_key, payload.feishu_open_id):
         _fail(409, "飞书账号已绑定其他用户")
     manager_id: str | None = None
     if payload.role == "operator":
         manager_id = payload.manager_id
+        if actor.role == "supervisor":
+            manager_id = actor.user_id
         if manager_id is None:
             director = session.scalars(
                 select(UserModel).where(
@@ -619,8 +649,17 @@ def create_user(
                 _fail(400, "公司尚未配置总监")
             manager_id = director.user_id
         manager = _user_or_404(session, tenant_key, manager_id)
+        if manager.role not in {"director", "supervisor"} or manager.status != "active":
+            _fail(400, "所属上级必须是在职总监或运营主管")
+    elif payload.role == "supervisor":
+        manager_id = payload.manager_id or actor.user_id
+        manager = _user_or_404(session, tenant_key, manager_id)
         if manager.role != "director" or manager.status != "active":
-            _fail(400, "所属总监必须是本公司的在职总监")
+            _fail(400, "运营主管的所属上级必须是本公司在职总监")
+    else:
+        if actor.role != "director":
+            _fail(403, "仅总监可以设置总监角色")
+        manager_id = None
     user = UserModel(
         tenant_key=tenant_key,
         user_id=new_id("usr"),
@@ -667,10 +706,21 @@ def update_user(
     if "role" in fields_set and payload.role is not None:
         new_role = payload.role
         if new_role not in ROLES:
-            _fail(400, "角色只能是 director 或 operator")
+            _fail(400, "角色只能是 director、supervisor 或 operator")
         if new_role != user.role:
             if user.user_id == actor.user_id:
                 _fail(400, "不能修改自己的角色")
+            if user.role == "supervisor" and new_role == "operator":
+                managed = session.scalars(
+                    select(UserModel).where(
+                        UserModel.tenant_key == tenant_key,
+                        UserModel.manager_id == user.user_id,
+                        UserModel.role == "operator",
+                        UserModel.status == "active",
+                    )
+                ).first()
+                if managed is not None:
+                    _fail(400, "该运营主管仍管辖运营，请先转交")
             if new_role == "director":
                 owned = session.scalars(
                     select(PiTeamModel).where(
@@ -679,7 +729,7 @@ def update_user(
                     )
                 ).first()
                 if owned is not None:
-                    _fail(400, "该运营仍是团队负责人，请先转交负责人后再设为总监")
+                    _fail(400, "该运营/主管仍是团队负责人，请先转交负责人后再设为总监")
                 before["role"] = user.role
                 user.role = "director"
                 user.manager_id = None
@@ -696,24 +746,36 @@ def update_user(
                     if other_director is None:
                         _fail(400, "公司必须保留一个启用中的总监")
                 before["role"] = user.role
-                user.role = "operator"
+                user.role = new_role
                 manager = (
                     session.get(UserModel, (tenant_key, user.manager_id))
                     if user.manager_id
                     else None
                 )
-                if manager is None or manager.role != "director" or manager.status != "active":
-                    user.manager_id = actor.user_id
+                allowed_roles = {"director"} if new_role == "supervisor" else {"director", "supervisor"}
+                if manager is None or manager.role not in allowed_roles or manager.status != "active":
+                    if actor.role == "supervisor":
+                        user.manager_id = actor.user_id
+                    else:
+                        director = session.scalars(
+                            select(UserModel).where(
+                                UserModel.tenant_key == tenant_key,
+                                UserModel.role == "director",
+                                UserModel.status == "active",
+                            )
+                        ).first()
+                        user.manager_id = director.user_id if director is not None else None
     if user.role == "director":
         if "manager_id" in fields_set:
             user.manager_id = None
     elif "manager_id" in fields_set:
         if payload.manager_id is None:
-            _fail(400, "运营必须指定所属总监")
+            _fail(400, "运营/运营主管必须指定所属上级")
         else:
             manager = _user_or_404(session, tenant_key, payload.manager_id)
-            if manager.role != "director" or manager.status != "active":
-                _fail(400, "所属总监必须是本公司的在职总监")
+            allowed_roles = {"director"} if user.role == "supervisor" else {"director", "supervisor"}
+            if manager.role not in allowed_roles or manager.status != "active":
+                _fail(400, "所属上级角色不符合要求")
             before["manager_id"] = user.manager_id
             user.manager_id = payload.manager_id
     if "status" in fields_set and payload.status is not None:
@@ -731,6 +793,17 @@ def update_user(
             ).first()
             if owned is not None:
                 _fail(400, "该运营仍负责启用中的团队，请先转交负责人")
+            if user.role == "supervisor":
+                managed = session.scalars(
+                    select(UserModel).where(
+                        UserModel.tenant_key == tenant_key,
+                        UserModel.manager_id == user.user_id,
+                        UserModel.role == "operator",
+                        UserModel.status == "active",
+                    )
+                ).first()
+                if managed is not None:
+                    _fail(400, "该运营主管仍管辖运营，请先转交")
             if user.role == "director":
                 other_director = session.scalars(
                     select(UserModel).where(
@@ -830,8 +903,8 @@ def unbind_feishu(
 
 def _validate_owner(session: Session, tenant_key: str, owner_id: str) -> UserModel:
     owner = _user_or_404(session, tenant_key, owner_id)
-    if owner.role != "operator" or owner.status != "active":
-        _fail(400, "负责人必须是本公司的在职运营")
+    if owner.role not in {"operator", "supervisor"} or owner.status != "active":
+        _fail(400, "带团运营必须是本公司的在职运营或运营主管")
     return owner
 
 
@@ -993,7 +1066,12 @@ def update_team(
         before["shift"] = team.shift
         team.shift = (payload.shift or "").strip() or None
     if "owner_operator_id" in fields_set and payload.owner_operator_id is not None:
-        _validate_owner(session, tenant_key, payload.owner_operator_id)
+        owner = _validate_owner(session, tenant_key, payload.owner_operator_id)
+        if (
+            actor.role == "supervisor" and owner.user_id != actor.user_id
+            and owner.manager_id != actor.user_id
+        ):
+            _fail(403, "运营主管只能把团队分配给本人或自己管辖的运营")
         before["owner_operator_id"] = team.owner_operator_id
         team.owner_operator_id = payload.owner_operator_id
     if "guarantee_sound_waves" in fields_set:
@@ -1700,6 +1778,17 @@ def delete_user(
         _fail(400, "不能删除自己")
     if user.role == "director":
         _fail(403, "总监账号请由平台管理员处理")
+    if user.role == "supervisor":
+        managed = session.scalars(
+            select(UserModel).where(
+                UserModel.tenant_key == tenant_key,
+                UserModel.manager_id == user.user_id,
+                UserModel.role == "operator",
+                UserModel.status == "active",
+            )
+        ).first()
+        if managed is not None:
+            _fail(400, "该运营主管仍管辖运营，请先转交")
     owned = session.scalars(
         select(PiTeamModel).where(
             PiTeamModel.tenant_key == tenant_key,
