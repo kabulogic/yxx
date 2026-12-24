@@ -542,9 +542,8 @@ function teamFormHtml(team, users, chats = [], chatError = '') {
     ${chatError ? `<div class="alert alert-warn">读取飞书群列表失败：${esc(chatError)}</div>` : ''}
     ${formField('团名', `<input id="team-name" type="text" value="${esc(team ? team.name : '')}" />`, true)}
     ${formField('直播间', `<input id="team-live-room" type="text" value="${esc(team && team.live_room ? team.live_room : '')}" placeholder="直播间名称或房间号" />`)}
-    ${formField('班次', `<input id="team-shift" type="text" value="${esc(team && team.shift ? team.shift : '')}" placeholder="如：早班 / 晚班" />`)}
-    ${formField('负责人', `<select id="team-owner"${noOperators ? ' disabled' : ''}>${options(operators.map((u) => ({ value: u.user_id, label: u.name })), team ? team.owner_operator_id : '', '请选择负责人')}</select>`, true, noOperators ? '需要先创建运营人员' : '一个团只能有一个负责人（运营）')}
-    ${formField('保底音浪', `<input id="team-guarantee" type="number" min="0" value="${team && team.guarantee_sound_waves != null ? team.guarantee_sound_waves : ''}" />`)}
+    ${formField('班次', `<select id="team-shift">${options([{ value: '白班', label: '白班' }, { value: '晚班', label: '晚班' }], team ? (team.shift || '') : '', '请选择班次')}</select>`)}
+    ${formField('带团运营', `<select id="team-owner"${noOperators ? ' disabled' : ''}>${options(operators.map((u) => ({ value: u.user_id, label: u.name })), team ? team.owner_operator_id : '', '请选择带团运营')}</select>`, true, noOperators ? '需要先创建运营人员' : '一个团只能有一个带团运营（运营）')}
     ${chatField}
     ${formField('状态', `<select id="team-active"><option value="true"${!team || team.active ? ' selected' : ''}>启用</option><option value="false"${team && !team.active ? ' selected' : ''}>停用</option></select>`)}
   `;
@@ -561,7 +560,7 @@ async function renderTeams(main) {
     <div class="page-head"><div><div class="breadcrumb">首页 / 团队管理</div><h2>团队管理</h2></div>
       ${canEdit ? '<button class="btn btn-primary" id="create-team-btn">+ 新增团队</button>' : ''}</div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>团名</th><th>直播间</th><th>班次</th><th>负责人</th><th>飞书群</th><th>主播数</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>团名</th><th>直播间</th><th>班次</th><th>带团运营</th><th>飞书群</th><th>主播数</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>${teams.map((t) => `<tr>
         <td>${esc(t.name)}</td>
         <td>${esc(t.live_room || '—')}</td>
@@ -591,9 +590,8 @@ async function renderTeams(main) {
       const payload = {
         name: mask.querySelector('#team-name').value.trim(),
         live_room: mask.querySelector('#team-live-room').value.trim() || null,
-        shift: mask.querySelector('#team-shift').value.trim() || null,
+        shift: mask.querySelector('#team-shift').value || null,
         owner_operator_id: ownerId,
-        guarantee_sound_waves: mask.querySelector('#team-guarantee').value ? Number(mask.querySelector('#team-guarantee').value) : null,
         reminder_chat_id: mask.querySelector('#team-chat').value.trim() || null,
         active: mask.querySelector('#team-active').value === 'true',
       };
@@ -631,7 +629,7 @@ async function renderTeamDetail(main) {
     </div>
     <div class="card">
       <div class="stat-grid" style="margin-bottom:0">
-        <div><div class="muted small">负责人</div><div>${esc(team.owner_operator_name || '未分配')}</div></div>
+        <div><div class="muted small">带团运营</div><div>${esc(team.owner_operator_name || '未分配')}</div></div>
         <div><div class="muted small">直播间</div><div>${esc(team.live_room || '—')}</div></div>
         <div><div class="muted small">班次</div><div>${esc(team.shift || '—')}</div></div>
       </div>
@@ -672,9 +670,8 @@ async function renderTeamDetail(main) {
           await api(`/api/admin/teams/${teamId}`, { method: 'PATCH', body: {
             name: mask.querySelector('#team-name').value.trim(),
             live_room: mask.querySelector('#team-live-room').value.trim() || null,
-            shift: mask.querySelector('#team-shift').value.trim() || null,
+            shift: mask.querySelector('#team-shift').value || null,
             owner_operator_id: ownerId,
-            guarantee_sound_waves: mask.querySelector('#team-guarantee').value ? Number(mask.querySelector('#team-guarantee').value) : null,
             reminder_chat_id: mask.querySelector('#team-chat').value.trim() || null,
             active: mask.querySelector('#team-active').value === 'true',
           }});
