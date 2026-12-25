@@ -822,9 +822,14 @@ async def test_anchor_excel_import(tmp_path) -> None:
         assert template.status_code == 200
         assert "spreadsheetml" in template.headers["content-type"]
         assert "attachment" in template.headers["content-disposition"]
-        template_book = load_workbook(BytesIO(template.content), read_only=True)
+        template_book = load_workbook(BytesIO(template.content))
         template_headers = [cell for cell in next(template_book.worksheets[0].iter_rows(values_only=True))]
         assert template_headers[:5] == ["艺名", "真实姓名", "性别", "状态", "所属团"]
+        assert "照片URL" not in template_headers
+        validations = template_book.worksheets[0].data_validations.dataValidation
+        formulas = {item.formula1 for item in validations}
+        assert '"男,女"' in formulas
+        assert '"试播,在播,停播,解约"' in formulas
         template_book.close()
 
         workbook = Workbook()

@@ -2220,7 +2220,7 @@ def dashboard_overview(
     }
 
 
-ANCHOR_IMPORT_HEADERS = ["艺名", "真实姓名", "性别", "状态", "所属团", "照片URL"]
+ANCHOR_IMPORT_HEADERS = ["艺名", "真实姓名", "性别", "状态", "所属团"]
 ANCHOR_IMPORT_HEADER_ALIASES = {
     "艺名": "艺名",
     "主播艺名": "艺名",
@@ -2242,26 +2242,42 @@ def build_anchor_import_template() -> bytes:
     sheet = workbook.active
     sheet.title = "主播导入"
     sheet.append(ANCHOR_IMPORT_HEADERS)
-    widths = [18, 16, 10, 14, 28, 50]
+    widths = [18, 16, 12, 14, 28]
     for index, width in enumerate(widths, start=1):
         sheet.column_dimensions[chr(64 + index)].width = width
-    gender_validation = DataValidation(type="list", formula1='"男,女"', allow_blank=True)
+    gender_validation = DataValidation(
+        type="list", formula1='"男,女"', allow_blank=True,
+        showDropDown=False, showErrorMessage=True, showInputMessage=True,
+        promptTitle="性别", prompt="请从下拉中选择：男 / 女",
+        errorTitle="性别填写有误", error="性别只能填写 男 或 女",
+    )
     status_validation = DataValidation(
         type="list", formula1='"试播,在播,停播,解约"', allow_blank=True,
+        showDropDown=False, showErrorMessage=True, showInputMessage=True,
+        promptTitle="状态", prompt="请从下拉中选择：试播 / 在播 / 停播 / 解约",
+        errorTitle="状态填写有误", error="状态只能填写 试播、在播、停播、解约",
     )
     sheet.add_data_validation(gender_validation)
     sheet.add_data_validation(status_validation)
     gender_validation.add("C2:C2000")
     status_validation.add("D2:D2000")
+    options = workbook.create_sheet("选项")
+    options.append(["性别选项", "状态选项"])
+    for gender, status in zip(
+        ["男", "女", "", ""], ["试播", "在播", "停播", "解约"], strict=False,
+    ):
+        options.append([gender, status])
+    options.column_dimensions["A"].width = 14
+    options.column_dimensions["B"].width = 14
     guide = workbook.create_sheet("填写说明")
     guide.append(["字段", "说明"])
     for row in [
         ["艺名", "必填。已存在相同艺名的主播会更新资料；不存在则新建。"],
         ["真实姓名", "选填。"],
-        ["性别", "填 男 或 女；新建主播必填，更新时留空表示不修改。"],
-        ["状态", "试播 / 在播 / 停播 / 解约；新建时留空默认“试播”。"],
+        ["性别", "从下拉枚举选择：男 / 女；新建主播必填，更新时留空表示不修改。"],
+        ["状态", "从下拉枚举选择：试播 / 在播 / 停播 / 解约；新建时留空默认“试播”。"],
         ["所属团", "选填。多个团队用中文顿号、逗号或斜杠分隔；只加入所列团队，不移除已有团队。"],
-        ["照片URL", "选填。支持图片直链、data:image 数据，或可留空后再在后台单独上传。"],
+        ["照片", "Excel 模板不含照片字段。如需照片，请在批量导入时一起选择图片文件（文件名=艺名），或在主播管理中单独上传。"],
         ["导入规则", "按艺名匹配已有主播并更新；同一次导入中重复艺名按最后一行生效。"],
     ]:
         guide.append(row)
