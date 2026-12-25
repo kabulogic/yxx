@@ -143,3 +143,8 @@ class AnchorImportFile(StrictModel):
 
 class AnchorBatchImportRequest(StrictModel):
     files: list[AnchorImportFile] = Field(min_length=1, max_length=300)
+
+
+class NotificationSettingsRequest(StrictModel):
+    chat_id: str = Field(min_length=3, max_length=128)
+    chat_name: str | None = Field(default=None, max_length=256)

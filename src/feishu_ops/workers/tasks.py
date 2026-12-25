@@ -80,7 +80,6 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
                     feishu_client,
                     pi,
                     settings.object_store_path,
-                    management_chat_id=settings.feishu_management_chat_id or None,
                 ).handle(event)
             except Exception:
                 logger.exception(
@@ -138,7 +137,6 @@ def check_pi_missing_submissions_task(task: Any, business_date: str | None = Non
         async with httpx.AsyncClient(base_url="https://open.feishu.cn") as client:
             return await send_missing_submissions(
                 create_session_factory(engine), FeishuClient(TenantTokenProvider(settings), client), day,
-                management_chat_id=settings.feishu_management_chat_id or None,
             )
 
     try:

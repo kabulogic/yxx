@@ -41,7 +41,7 @@ Pi 的接入和业务 Skill 从 `pi-runtime/resources/skills/` 加载。团队�
 
 配置完成后，运营人员向机器人发送 `当前团队：团队名`。收到确认后可上传表格或截图。团队选择随人员和会话保存。截图请先上传带开播时间的单场流量明细，收到确认后在同一会话上传同场粉丝列表。完整业务结果私发给发起人。
 
-群消息只发到环境变量 `FEISHU_MANAGEMENT_CHAT_ID` 配置的运营大群：缺报卡片和业绩喜报（图片）发到该群；团队不再单独绑定飞书群。未配置 `FEISHU_MANAGEMENT_CHAT_ID` 时，缺报回退到团队的 `reminder_operator_id`，喜报回退到上传人私聊。
+群消息只发到「通知设置」里配置的运营大群：缺报卡片和业绩喜报（图片）发到该群；团队不再单独绑定飞书群。通知群优先读取后台配置（表 `notification_settings`），未配置时回退到环境变量 `FEISHU_MANAGEMENT_CHAT_ID`；两者都没有时，缺报回退到团队的 `reminder_operator_id`，喜报回退到上传人私聊。
 
 可将本地素材文件夹压成 ZIP 后作为一个飞书文件发送。Pi 按内容识别包内的表格和图片，同场的多页粉丝截图合并分析。一个包包含多场时，请把每场的流量明细和粉丝截图放在各自的子文件夹。每包最多 60 个文件，ZIP 最大 32 MB，解压后最大 64 MB，单个素材最大 8 MB。直接发飞书文件夹时，机器人会提示改发 ZIP。飞书的文件夹事件只提供名称和 Key，开放接口无法通过该 Key 下载目录内容。
 
@@ -81,7 +81,7 @@ mypy src
 
 ## 定时报告
 
-Celery Beat 按 `TIMEZONE=Asia/Shanghai` 每天早上 09:00 检查各启用团队前一日的业绩表、场次列表和同场三类截图。按团队、日期和缺项去重，缺报卡片发到 `FEISHU_MANAGEMENT_CHAT_ID` 运营大群（未配置时回退到 `reminder_operator_id` 私聊）。团队不再单独绑定飞书群，团队管理的列表、详情和表单都不再展示或录入飞书群。有明确补报需求时，可向 `feishu_ops.check_pi_missing_submissions` 任务传入 `YYYY-MM-DD` 重查。
+Celery Beat 按 `TIMEZONE=Asia/Shanghai` 每天早上 09:00 检查各启用团队前一日的业绩表、场次列表和同场三类截图。按团队、日期和缺项去重，缺报卡片发到后台「通知设置」配置的运营大群（未配置时回退到 `FEISHU_MANAGEMENT_CHAT_ID`，再回退到 `reminder_operator_id` 私聊）。团队不再单独绑定飞书群，团队管理的列表、详情和表单都不再展示或录入飞书群。有明确补报需求时，可向 `feishu_ops.check_pi_missing_submissions` 任务传入 `YYYY-MM-DD` 重查。
 
 迁移前的素材识别记录可用于查看来源。用于分析和缺报校验的业务数据需通过 Pi 归档并确认团队和业务日期。首轮上线可补传同团队近三天的场次和首次送礼素材。粉丝截图的稳定身份、打赏数值、历史覆盖或列表完整性不足时，卡片会标记返场复送率待确认。
 
@@ -221,3 +221,14 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 
 - 批量导入弹窗支持一次选择多个 `.xlsx` 和图片（jpg/jpeg/png/webp）。仅 Excel 时按艺名新建/更新主播信息；仅图片时以图片文件名（去扩展名）作为艺名建档（性别未知、状态试播）；两者同时上传时 Excel 更新信息、图片按艺名补充或替换照片。
 - 主播列表支持列筛选：照片（有/无）、艺名（有/无）、真实姓名（有/无）、性别、所属团（有/无/具体团）、状态；可与顶部模糊搜索叠加。
+
+
+## 通知设置（2026-12-25）
+
+- 左侧菜单新增「通知设置」，仅总监可见可改；运营主管看不到菜单，接口返回 403。
+- 页面只有一个「通知群」下拉和保存按钮，用于配置缺报提醒和业绩喜报的目标运营大群。
+- 群下拉来源：机器人已加入的飞书群（`GET /api/admin/feishu/chats`）；接口不可用时自动换成手工填写 `chat_id` 输入框。
+- 接口：`GET /api/admin/notification-settings`、`PUT /api/admin/notification-settings`。
+- 存储：`notification_settings` 表（每个公司一条）；`source` 为 `database` / `env` / `none`。
+- 读取优先级：后台配置 > `FEISHU_MANAGEMENT_CHAT_ID` > 私聊回退。
+- 保存时写入审计日志（`resource_type=notification_setting`）。

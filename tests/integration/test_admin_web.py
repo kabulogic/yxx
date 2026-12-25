@@ -1001,3 +1001,79 @@ async def test_anchor_batch_import_excel_and_images(tmp_path) -> None:
         anchors = await director.get("/api/admin/anchors")
         names = {item["stage_name"] for item in anchors.json()}
         assert {"Excel主播", "图片建档", "仅图片主播"} <= names
+
+
+@pytest.mark.asyncio
+async def test_notification_settings_configured_by_director_only(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from feishu_ops.application.notification_settings import resolve_management_chat_id
+
+    factory = session_factory(tmp_path / "notify.db")
+    app = create_app(settings(), admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        csrf = await login_platform(client)
+        created = await client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={"name": "通知公司", "tenant_key": "tenant-n", "director_name": "通知总监"},
+        )
+        assert created.status_code == 200
+        director_id = created.json()["director"]["user_id"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-n", director_id)
+        supervisor = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "通知主管", "role": "supervisor"},
+            )
+        ).json()
+        initial = await director.get("/api/admin/notification-settings")
+        assert initial.status_code == 200, initial.text
+        assert initial.json()["chat_id"] is None
+        assert initial.json()["source"] == "none"
+
+        invalid = await director.put(
+            "/api/admin/notification-settings",
+            headers=auth_headers(csrf),
+            json={"chat_id": "bad-id"},
+        )
+        assert invalid.status_code == 400
+
+        saved = await director.put(
+            "/api/admin/notification-settings",
+            headers=auth_headers(csrf),
+            json={"chat_id": "oc_notify_group", "chat_name": "运营大群"},
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["chat_id"] == "oc_notify_group"
+        assert saved.json()["chat_name"] == "运营大群"
+        assert saved.json()["source"] == "database"
+
+        fetched = await director.get("/api/admin/notification-settings")
+        assert fetched.status_code == 200
+        assert fetched.json()["chat_id"] == "oc_notify_group"
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as supervisor_client:
+        csrf = await login_user(supervisor_client, "tenant-n", supervisor["user_id"])
+        denied_get = await supervisor_client.get("/api/admin/notification-settings")
+        assert denied_get.status_code == 403
+        denied_put = await supervisor_client.put(
+            "/api/admin/notification-settings",
+            headers=auth_headers(csrf),
+            json={"chat_id": "oc_other"},
+        )
+        assert denied_put.status_code == 403
+
+    with factory() as session:
+        assert resolve_management_chat_id(session, "tenant-n") == "oc_notify_group"
+        monkeypatch.setattr(
+            "feishu_ops.application.notification_settings.get_settings",
+            lambda: SimpleNamespace(feishu_management_chat_id="oc_env_group"),
+        )
+        assert resolve_management_chat_id(session, "tenant-n") == "oc_notify_group"
+        assert resolve_management_chat_id(session, "tenant-other") == "oc_env_group"

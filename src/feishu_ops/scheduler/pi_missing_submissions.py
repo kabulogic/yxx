@@ -5,6 +5,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from feishu_ops.application.notification_settings import resolve_management_chat_id
 from feishu_ops.application.pi_business import (
     ARTIFACT_LABELS,
     GROUP_LABELS,
@@ -41,8 +42,9 @@ async def send_missing_submissions(
                     session.commit()
                     continue
                 key = delivery_id("reminder", tenant_key, team_id, day, sorted(missing.items()))
-                if management_chat_id:
-                    recipient = management_chat_id
+                chat_id = management_chat_id or resolve_management_chat_id(session, tenant_key)
+                if chat_id:
+                    recipient = chat_id
                     receive_type = "chat_id"
                 else:
                     if not team.reminder_operator_id:

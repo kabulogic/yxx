@@ -260,6 +260,7 @@ function navItems() {
     ['dashboard', '工作台'], ['anchors', '主播管理'], ['teams', '团队管理'],
   ];
   if (state.me.role === 'director' || state.me.role === 'supervisor') items.push(['users', '用户管理']);
+  if (state.me.role === 'director') items.push(['notifications', '通知设置']);
   if (state.me.role === 'director') items.push(['audit', '审计日志']);
   return items;
 }
@@ -301,6 +302,7 @@ async function renderView() {
     else if (state.view === 'team-detail') await renderTeamDetail(main);
     else if (state.view === 'anchors') await renderAnchors(main);
     else if (state.view === 'users') await renderUsers(main);
+    else if (state.view === 'notifications') await renderNotificationSettings(main);
     else if (state.view === 'audit') await renderAudit(main);
     else await renderDashboard(main);
   } catch (err) {
@@ -1250,6 +1252,49 @@ async function openUserPermissionModal(user) {
       });
       mask.remove();
       toast('权限已保存', 'success');
+    } catch (err) { toast(err.message, 'error'); }
+  });
+}
+
+// ---------------------------------------------------------------- notifications
+async function renderNotificationSettings(main) {
+  const [data, chats] = await Promise.all([
+    api('/api/admin/notification-settings'),
+    api('/api/admin/feishu/chats').catch(() => null),
+  ]);
+  const chatList = Array.isArray(chats) ? chats : [];
+  const useSelect = chatList.length > 0;
+  const current = data.chat_id || '';
+  const items = chatList.map((c) => ({ value: c.chat_id, label: `${c.name}（${c.chat_id}）` }));
+  if (current && !items.some((item) => item.value === current)) {
+    items.unshift({ value: current, label: data.chat_name || current });
+  }
+  main.innerHTML = `
+    <div class="page-head"><div><div class="breadcrumb">首页 / 通知设置</div><h2>通知设置</h2></div></div>
+    <div class="card">
+      <h3 style="margin-top:0">通知群</h3>
+      <div class="muted small" style="margin-bottom:14px">用于接收缺报提醒和业绩喜报</div>
+      <form id="notification-form" class="toolbar" style="flex-wrap:nowrap">
+        ${useSelect
+          ? `<select id="notification-chat" style="min-width:320px">${options(items, current, '请选择通知群')}</select>`
+          : `<input id="notification-chat-id" type="text" value="${esc(current)}" placeholder="输入群 chat_id（oc_xxx）" style="min-width:320px" />`}
+        <button class="btn btn-primary" type="submit">保存</button>
+      </form>
+    </div>`;
+  main.querySelector('#notification-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const select = main.querySelector('#notification-chat');
+    const input = main.querySelector('#notification-chat-id');
+    const chatId = select ? select.value : (input ? input.value.trim() : '');
+    if (!chatId) { toast('请选择通知群', 'error'); return; }
+    const selectedChat = chatList.find((c) => c.chat_id === chatId);
+    try {
+      await api('/api/admin/notification-settings', {
+        method: 'PUT',
+        body: { chat_id: chatId, chat_name: selectedChat ? selectedChat.name : null },
+      });
+      toast('已保存', 'success');
+      renderNotificationSettings(main);
     } catch (err) { toast(err.message, 'error'); }
   });
 }

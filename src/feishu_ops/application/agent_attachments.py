@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from feishu_ops.api.agent_runtime import PiAgentClient
 from feishu_ops.api.feishu_events import EventEnvelope
 from feishu_ops.application.agent_requests import AgentRequest, build_agent_request
+from feishu_ops.application.notification_settings import resolve_management_chat_id
 from feishu_ops.application.operations_ingest import ingest_artifact_data
 from feishu_ops.application.pi_business import (
     ARTIFACT_LABELS,
@@ -734,9 +735,12 @@ class AgentAttachmentService:
                     image_key = await self.feishu.upload_image(celebration_png(day, row.payload["waves"]))
                     content = {"image_key": image_key}
                     reply_type = "image"
-                    if self.management_chat_id:
+                    chat_id = self.management_chat_id or resolve_management_chat_id(
+                        session, row.tenant_key,
+                    )
+                    if chat_id:
                         target_type = "chat_id"
-                        target = self.management_chat_id
+                        target = chat_id
                 else:
                     metrics = row.payload["result"]
                     actions = await self._skill_actions(request, row.kind, metrics)

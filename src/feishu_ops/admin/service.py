@@ -42,11 +42,13 @@ from feishu_ops.application.pi_business import (
     GROUP_LABELS,
     submission_snapshot,
 )
+from feishu_ops.config import get_settings
 from feishu_ops.persistence.models import (
     AlertModel,
     AnchorModel,
     AnchorPerformanceDailyModel,
     AuditLogModel,
+    NotificationSettingModel,
     PerformanceDailySummaryModel,
     PermissionGrantModel,
     PiTeamModel,
@@ -2592,3 +2594,54 @@ def import_anchor_files(
         "failed": failed,
         "errors": errors[:100],
     }
+
+
+def notification_settings_view(session: Session, tenant_key: str) -> dict[str, Any]:
+    row = session.get(NotificationSettingModel, tenant_key)
+    database_chat = row.management_chat_id if row is not None else None
+    env_chat = get_settings().feishu_management_chat_id or None
+    if database_chat:
+        return {
+            "chat_id": database_chat,
+            "chat_name": row.management_chat_name if row is not None else None,
+            "source": "database",
+        }
+    if env_chat:
+        return {"chat_id": env_chat, "chat_name": None, "source": "env"}
+    return {"chat_id": None, "chat_name": None, "source": "none"}
+
+
+def save_notification_setting(
+    session: Session,
+    tenant_key: str,
+    chat_id: str,
+    chat_name: str | None,
+    actor: UserModel,
+) -> dict[str, Any]:
+    if actor.role != "director" or actor.status != "active":
+        _fail(403, "仅总监可以修改通知设置")
+    value = (chat_id or "").strip()
+    if not value.startswith("oc_") or len(value) > 128 or any(ch.isspace() for ch in value):
+        _fail(400, "chat_id 格式不正确，应以 oc_ 开头")
+    row = session.get(NotificationSettingModel, tenant_key)
+    before = row.management_chat_id if row is not None else None
+    now = datetime.now(UTC).replace(tzinfo=None)
+    if row is None:
+        row = NotificationSettingModel(tenant_key=tenant_key, updated_at=now)
+        session.add(row)
+    row.management_chat_id = value
+    row.management_chat_name = (chat_name or "").strip() or None
+    row.updated_by = actor.user_id
+    row.updated_at = now
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="config",
+        resource_type="notification_setting",
+        resource_id=tenant_key,
+        detail={"before": before, "after": value},
+    )
+    session.commit()
+    return notification_settings_view(session, tenant_key)

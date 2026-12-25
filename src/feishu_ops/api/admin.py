@@ -23,6 +23,7 @@ from feishu_ops.admin.schemas import (
     DirectorCreateRequest,
     GrantCreateRequest,
     GrantUpdateRequest,
+    NotificationSettingsRequest,
     PlatformLoginRequest,
     SensitivePermissionsRequest,
     TeamAnchorCreateRequest,
@@ -791,6 +792,37 @@ def create_admin_router(
     ) -> dict[str, Any]:
         require_director(user)
         return service.delete_grant(session, user.tenant_key, grant_id, user)
+
+    # ---------------------------------------------------------------- notification settings
+    @admin_router.get("/notification-settings")
+    def admin_notification_settings(
+        session: Session = Depends(db_session),
+        user: UserModel = Depends(current_user),
+    ) -> dict[str, Any]:
+        require_director(user)
+        return service.notification_settings_view(session, user.tenant_key)
+
+    @admin_router.put("/notification-settings")
+    def admin_update_notification_settings(
+        payload: NotificationSettingsRequest,
+        session: Session = Depends(db_session),
+        user: UserModel = Depends(current_user),
+    ) -> dict[str, Any]:
+        require_director(user)
+        try:
+            chats = service.list_chats(FeishuAdminClient(settings))
+        except HTTPException:
+            chats = None
+        if chats is not None and not any(
+            item.get("chat_id") == payload.chat_id for item in chats
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="机器人不在该群中，请确认 chat_id，或先把机器人拉进该群",
+            )
+        return service.save_notification_setting(
+            session, user.tenant_key, payload.chat_id, payload.chat_name, user,
+        )
 
     # ---------------------------------------------------------------- audit
     @admin_router.get("/audit-logs")

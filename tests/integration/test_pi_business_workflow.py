@@ -1,5 +1,5 @@
 import json
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -19,6 +19,7 @@ from feishu_ops.persistence.models import (
     ArtifactModel,
     Base,
     DailySubmissionModel,
+    NotificationSettingModel,
     PiDeliveryModel,
     PiTeamModel,
 )
@@ -337,13 +338,33 @@ async def test_celebration_image_goes_to_management_chat(tmp_path) -> None:
         )
         assert selected and selected.team_name == "星光团"
         session.commit()
+    with sessions() as session:
+        session.add(NotificationSettingModel(
+            tenant_key="tenant-1", management_chat_id="oc-big-group",
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        ))
+        session.commit()
     feishu, pi = FakeFeishu(), FakePi()
-    service = AgentAttachmentService(
-        sessions, feishu, pi, tmp_path, management_chat_id="oc-big-group",
-    )
+    service = AgentAttachmentService(sessions, feishu, pi, tmp_path)
     content = ("日期,当日音浪\n" + "2026-12-18,1\n" * 30 + f"{DAY},300001\n").encode()
     feishu.blobs["p.csv"] = content
     pi.recognitions["p.csv"] = {"artifact_type": "performance_csv"}
     await service.handle(event(10, {"file_key": "p.csv", "file_name": "p.csv"}, "file"))
     assert len(feishu.images) == 1
     assert feishu.messages[-1][:2] == ("chat_id", "oc-big-group")
+
+
+async def test_missing_submissions_use_database_notification_setting() -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions() as session:
+        session.add(PiTeamModel(tenant_key="tenant-1", team_id="t1", name="星光团"))
+        session.add(NotificationSettingModel(
+            tenant_key="tenant-1", management_chat_id="oc-db-group",
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        ))
+        session.commit()
+    feishu = FakeFeishu()
+    assert await send_missing_submissions(sessions, feishu, DAY) == 1
+    assert feishu.messages[-1][:2] == ("chat_id", "oc-db-group")

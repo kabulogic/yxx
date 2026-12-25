@@ -644,3 +644,13 @@ class PerformanceDailySummaryModel(Base):
     source_artifact_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class NotificationSettingModel(Base):
+    __tablename__ = "notification_settings"
+
+    tenant_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    management_chat_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    management_chat_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
