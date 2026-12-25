@@ -1036,6 +1036,7 @@ async def test_notification_settings_configured_by_director_only(tmp_path, monke
         assert initial.status_code == 200, initial.text
         assert initial.json()["chat_id"] is None
         assert initial.json()["source"] == "none"
+        assert initial.json()["celebration_threshold"] == 300000
 
         invalid = await director.put(
             "/api/admin/notification-settings",
@@ -1053,10 +1054,32 @@ async def test_notification_settings_configured_by_director_only(tmp_path, monke
         assert saved.json()["chat_id"] == "oc_notify_group"
         assert saved.json()["chat_name"] == "运营大群"
         assert saved.json()["source"] == "database"
+        assert saved.json()["celebration_threshold"] == 300000
 
         fetched = await director.get("/api/admin/notification-settings")
         assert fetched.status_code == 200
         assert fetched.json()["chat_id"] == "oc_notify_group"
+
+        threshold_saved = await director.put(
+            "/api/admin/notification-settings",
+            headers=auth_headers(csrf),
+            json={"chat_id": "oc_notify_group", "chat_name": "运营大群", "celebration_threshold": 500000},
+        )
+        assert threshold_saved.status_code == 200, threshold_saved.text
+        assert threshold_saved.json()["celebration_threshold"] == 500000
+        threshold_kept = await director.put(
+            "/api/admin/notification-settings",
+            headers=auth_headers(csrf),
+            json={"chat_id": "oc_notify_group", "chat_name": "运营大群"},
+        )
+        assert threshold_kept.status_code == 200
+        assert threshold_kept.json()["celebration_threshold"] == 500000
+        negative = await director.put(
+            "/api/admin/notification-settings",
+            headers=auth_headers(csrf),
+            json={"chat_id": "oc_notify_group", "celebration_threshold": -1},
+        )
+        assert negative.status_code == 422
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as supervisor_client:
         csrf = await login_user(supervisor_client, "tenant-n", supervisor["user_id"])

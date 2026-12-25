@@ -2711,15 +2711,27 @@ def notification_settings_view(session: Session, tenant_key: str) -> dict[str, A
     row = session.get(NotificationSettingModel, tenant_key)
     database_chat = row.management_chat_id if row is not None else None
     env_chat = get_settings().feishu_management_chat_id or None
+    threshold = (
+        int(row.celebration_threshold)
+        if row is not None and row.celebration_threshold is not None
+        else 300_000
+    )
     if database_chat:
         return {
             "chat_id": database_chat,
             "chat_name": row.management_chat_name if row is not None else None,
+            "celebration_threshold": threshold,
             "source": "database",
         }
     if env_chat:
-        return {"chat_id": env_chat, "chat_name": None, "source": "env"}
-    return {"chat_id": None, "chat_name": None, "source": "none"}
+        return {
+            "chat_id": env_chat, "chat_name": None,
+            "celebration_threshold": threshold, "source": "env",
+        }
+    return {
+        "chat_id": None, "chat_name": None,
+        "celebration_threshold": threshold, "source": "none",
+    }
 
 
 def save_notification_setting(
@@ -2728,6 +2740,7 @@ def save_notification_setting(
     chat_id: str,
     chat_name: str | None,
     actor: UserModel,
+    celebration_threshold: int | None = None,
 ) -> dict[str, Any]:
     if actor.role != "director" or actor.status != "active":
         _fail(403, "仅总监可以修改通知设置")
@@ -2742,6 +2755,12 @@ def save_notification_setting(
         session.add(row)
     row.management_chat_id = value
     row.management_chat_name = (chat_name or "").strip() or None
+    if celebration_threshold is not None:
+        if celebration_threshold < 0:
+            _fail(400, "喜报阈值不能为负数")
+        row.celebration_threshold = celebration_threshold
+    elif row.celebration_threshold is None:
+        row.celebration_threshold = 300_000
     row.updated_by = actor.user_id
     row.updated_at = now
     record_audit(
@@ -2752,7 +2771,10 @@ def save_notification_setting(
         dataset="config",
         resource_type="notification_setting",
         resource_id=tenant_key,
-        detail={"before": before, "after": value},
+        detail={
+            "before": before, "after": value,
+            "celebration_threshold": int(row.celebration_threshold),
+        },
     )
     session.commit()
     return notification_settings_view(session, tenant_key)

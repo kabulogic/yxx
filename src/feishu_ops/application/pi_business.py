@@ -170,7 +170,11 @@ def _fans(artifacts: list[ArtifactModel], kind: str) -> list[dict[str, Any]]:
 
 
 def business_result(
-    session: Session, team: PiTeamModel, artifact: ArtifactModel,
+    session: Session,
+    team: PiTeamModel,
+    artifact: ArtifactModel,
+    *,
+    celebration_threshold: float = 300_000,
 ) -> tuple[str, dict[str, Any], str] | None:
     day = artifact.business_date
     if day is None:
@@ -185,7 +189,10 @@ def business_result(
         )).all()
         rows = _latest_rows(candidates)
         target = team.guarantee_sound_waves
-        result = analyze_performance_trend(rows, day, target if target and target > 0 else None)
+        result = analyze_performance_trend(
+            rows, day, target if target and target > 0 else None,
+            celebration_threshold=celebration_threshold,
+        )
         return "performance-trend", result, artifact.sha256
     if kind == SESSIONS:
         history = _latest_rows(list(session.scalars(query.where(

@@ -1320,6 +1320,7 @@ async function renderNotificationSettings(main) {
   const chatList = Array.isArray(chats) ? chats : [];
   const useSelect = chatList.length > 0;
   const current = data.chat_id || '';
+  const threshold = data.celebration_threshold == null ? 300000 : data.celebration_threshold;
   const items = chatList.map((c) => ({ value: c.chat_id, label: `${c.name}（${c.chat_id}）` }));
   if (current && !items.some((item) => item.value === current)) {
     items.unshift({ value: current, label: data.chat_name || current });
@@ -1327,13 +1328,20 @@ async function renderNotificationSettings(main) {
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 通知设置</div><h2>通知设置</h2></div></div>
     <div class="card">
-      <h3 style="margin-top:0">通知群</h3>
-      <div class="muted small" style="margin-bottom:14px">用于接收缺报提醒和业绩喜报</div>
-      <form id="notification-form" class="toolbar" style="flex-wrap:nowrap">
-        ${useSelect
-          ? `<select id="notification-chat" style="min-width:320px">${options(items, current, '请选择通知群')}</select>`
-          : `<input id="notification-chat-id" type="text" value="${esc(current)}" placeholder="输入群 chat_id（oc_xxx）" style="min-width:320px" />`}
-        <button class="btn btn-primary" type="submit">保存</button>
+      <form id="notification-form" style="display:flex;flex-direction:column;gap:14px;max-width:480px">
+        <div class="field" style="margin-bottom:0">
+          <label>通知群</label>
+          ${useSelect
+            ? `<select id="notification-chat">${options(items, current, '请选择通知群')}</select>`
+            : `<input id="notification-chat-id" type="text" value="${esc(current)}" placeholder="输入群 chat_id（oc_xxx）" />`}
+          <div class="hint">用于接收缺报提醒和业绩喜报</div>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label>喜报阈值（音浪）</label>
+          <input id="notification-threshold" type="number" min="0" step="1000" value="${esc(threshold)}" />
+          <div class="hint">单日总音浪超过该值时发送喜报，默认 300000</div>
+        </div>
+        <div><button class="btn btn-primary" type="submit">保存</button></div>
       </form>
     </div>`;
   main.querySelector('#notification-form').addEventListener('submit', async (event) => {
@@ -1342,11 +1350,20 @@ async function renderNotificationSettings(main) {
     const input = main.querySelector('#notification-chat-id');
     const chatId = select ? select.value : (input ? input.value.trim() : '');
     if (!chatId) { toast('请选择通知群', 'error'); return; }
+    const thresholdValue = Number(main.querySelector('#notification-threshold').value);
+    if (!Number.isFinite(thresholdValue) || thresholdValue < 0) {
+      toast('请输入有效的喜报阈值', 'error');
+      return;
+    }
     const selectedChat = chatList.find((c) => c.chat_id === chatId);
     try {
       await api('/api/admin/notification-settings', {
         method: 'PUT',
-        body: { chat_id: chatId, chat_name: selectedChat ? selectedChat.name : null },
+        body: {
+          chat_id: chatId,
+          chat_name: selectedChat ? selectedChat.name : null,
+          celebration_threshold: Math.round(thresholdValue),
+        },
       });
       toast('已保存', 'success');
       renderNotificationSettings(main);

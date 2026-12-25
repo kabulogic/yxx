@@ -153,3 +153,4 @@ class AnchorBatchImportRequest(StrictModel):
 class NotificationSettingsRequest(StrictModel):
     chat_id: str = Field(min_length=3, max_length=128)
     chat_name: str | None = Field(default=None, max_length=256)
+    celebration_threshold: int | None = Field(default=None, ge=0, le=10_000_000_000)

@@ -368,3 +368,92 @@ async def test_missing_submissions_use_database_notification_setting() -> None:
     feishu = FakeFeishu()
     assert await send_missing_submissions(sessions, feishu, DAY) == 1
     assert feishu.messages[-1][:2] == ("chat_id", "oc-db-group")
+
+
+async def _session_upload_setup(sessions, operator: str = "ou-owner") -> None:
+    with sessions() as session:
+        session.add(PiTeamModel(tenant_key="tenant-1", team_id="t1", name="星光团"))
+        session.commit()
+        permissions = OperatorPermissionRepository(session)
+        permissions.grant("tenant-1", operator, "operator", "artifact", ["analyze"], ["t1"])
+        permissions.grant(
+            "tenant-1", operator, "operator", "sessions",
+            ["write", "read", "send"], ["t1"],
+        )
+        selection = event(1, {"text": "当前团队：星光团"}, operator=operator)
+        selected = select_team(
+            session, build_agent_request(selection, "team-selection"), event_order(selection),
+        )
+        assert selected and selected.team_name == "星光团"
+        session.commit()
+
+
+def _session_list_csv(day: date, wave_a: int, wave_b: int) -> bytes:
+    header = (
+        "直播间标题,直播开始时间,直播结束时间,直播时长,曝光人数,进直播间人数,音浪(火力),"
+        "评论人数,点赞次数\n"
+    )
+    rows = [
+        f"早场,{day} 09:00,{day} 10:00,3600,10000,500,{wave_a},20,100\n",
+        f"晚场,{day} 20:00,{day} 21:00,3600,10000,800,{wave_b},30,200\n",
+    ]
+    return (header + "".join(rows)).encode("utf-8")
+
+
+SESSION_RECOGNITION = {
+    "artifact_type": "session_list_csv",
+    "mapping": {
+        "table": "CSV", "header_row": 0, "date_column": 1,
+        "value_columns": [4], "label_column": 0,
+    },
+}
+
+
+async def test_session_list_upload_triggers_group_celebration(tmp_path) -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    await _session_upload_setup(sessions)
+    with sessions() as session:
+        session.add(NotificationSettingModel(
+            tenant_key="tenant-1", management_chat_id="oc-big-group",
+            celebration_threshold=300000,
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        ))
+        session.commit()
+    feishu, pi = FakeFeishu(), FakePi()
+    service = AgentAttachmentService(sessions, feishu, pi, tmp_path)
+    feishu.blobs["sessions.csv"] = _session_list_csv(DAY, 200_000, 150_000)
+    pi.recognitions["sessions.csv"] = SESSION_RECOGNITION
+    await service.handle(event(10, {"file_key": "sessions.csv", "file_name": "sessions.csv"}, "file"))
+    assert len(feishu.images) == 1
+    group_messages = [m for m in feishu.messages if m[0] == "chat_id" and m[1] == "oc-big-group"]
+    assert len(group_messages) == 1
+    assert "image_key" in group_messages[0][2]
+
+    # Re-uploading the same day does not send another celebration image.
+    feishu.blobs["sessions2.csv"] = _session_list_csv(DAY, 400_000, 100_000)
+    pi.recognitions["sessions2.csv"] = SESSION_RECOGNITION
+    await service.handle(event(11, {"file_key": "sessions2.csv", "file_name": "sessions2.csv"}, "file"))
+    assert len(feishu.images) == 1
+    assert len([m for m in feishu.messages if m[0] == "chat_id" and m[1] == "oc-big-group"]) == 1
+
+
+async def test_session_list_celebration_uses_configured_threshold(tmp_path) -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    await _session_upload_setup(sessions)
+    with sessions() as session:
+        session.add(NotificationSettingModel(
+            tenant_key="tenant-1", management_chat_id="oc-big-group",
+            celebration_threshold=500_000,
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        ))
+        session.commit()
+    feishu, pi = FakeFeishu(), FakePi()
+    service = AgentAttachmentService(sessions, feishu, pi, tmp_path)
+    feishu.blobs["sessions.csv"] = _session_list_csv(DAY, 200_000, 150_000)
+    pi.recognitions["sessions.csv"] = SESSION_RECOGNITION
+    await service.handle(event(10, {"file_key": "sessions.csv", "file_name": "sessions.csv"}, "file"))
+    assert not feishu.images

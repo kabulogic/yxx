@@ -249,3 +249,12 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 - 后台仅支持运营总监（`director`）和运营主管（`supervisor`）登录；运营（`operator`）账号禁止登录后台，仅使用飞书机器人。
 - 拦截点：`/api/auth/me`、全部 `/api/admin/*` 接口按当前数据库角色校验（即使持有旧 Cookie 或被改角色也以数据库为准）；飞书 OAuth 回调、飞书绑定回调、开发登录均检查角色；登录页有明确提示。
 - 运营账号尝试登录返回 403「后台仅对运营总监和运营主管开放」；飞书 OAuth 登录会跳转到登录页并提示。
+
+## 单日场次喜报与阈值配置（2026-12-26）
+
+- 运营在机器人端上传单日场次列表 CSV 后，系统汇总 `daily_session_list` 中该业务日的音浪合计；超过喜报阈值时触发喜报图片并发送到运营大群。
+- 业绩表上传的喜报判断同样使用该阈值（替换原先写死的 300000）。
+- 幂等：按 `tenant_key + team_id + 业务日期` 使用固定 delivery key，已发送（有 message_id）则不重复发送；未发送的会重新排队。
+- 通知设置页面新增【喜报阈值（音浪）】输入，默认 `300000`，保存到 `notification_settings.celebration_threshold`；只在通知设置中配置，页面保留「通知群 + 喜报阈值 + 保存」。
+- 喜报图片：1080×1920 竖版海报，背景使用 `src/feishu_ops/delivery/assets/celebration_bg.jpg`，顶部圆形奖杯来自 `celebration_trophy.png`，字体为 `celebration_font.ttf`（Droid Sans Fallback）；文案包含「喜报」「热烈祝贺」、团名、日期、单日总音浪、阈值祝贺语。
+- 迁移 `0013_celebration_threshold` 为 `notification_settings` 增加 `celebration_threshold` 字段（默认 300000）。

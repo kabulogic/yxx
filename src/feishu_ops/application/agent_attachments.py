@@ -12,14 +12,17 @@ from zipfile import BadZipFile
 
 import httpx
 from openpyxl.utils.exceptions import InvalidFileException  # type: ignore[import-untyped]
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from feishu_ops.api.agent_runtime import PiAgentClient
 from feishu_ops.api.feishu_events import EventEnvelope
 from feishu_ops.application.agent_requests import AgentRequest, build_agent_request
-from feishu_ops.application.notification_settings import resolve_management_chat_id
+from feishu_ops.application.notification_settings import (
+    resolve_celebration_threshold,
+    resolve_management_chat_id,
+)
 from feishu_ops.application.operations_ingest import ingest_artifact_data
 from feishu_ops.application.pi_business import (
     ARTIFACT_LABELS,
@@ -50,6 +53,7 @@ from feishu_ops.integrations.feishu.client import FeishuClient
 from feishu_ops.persistence.models import (
     AgentRunModel,
     ArtifactModel,
+    DailySessionListModel,
     PiConversationModel,
     PiDeliveryModel,
     PiTeamModel,
@@ -637,8 +641,12 @@ class AgentAttachmentService:
             auth.require(context, group, "send")
         except ToolAuthorizationError:
             return "已归档业务数据。当前权限仅支持本次归档。", []
-        analysis = business_result(session, team, artifact)
+        threshold = resolve_celebration_threshold(session, context.tenant_key)
+        analysis = business_result(
+            session, team, artifact, celebration_threshold=threshold,
+        )
         queued: list[str] = []
+        celebration_waves: float | None = None
         if analysis is not None:
             skill, result, signature = analysis
             key = delivery_id(context.tenant_key, team.team_id, context.operator_id, skill,
@@ -660,18 +668,40 @@ class AgentAttachmentService:
             elif not existing.message_id:
                 queued.append(key)
             if result.get("celebration_required"):
-                celebration_key = delivery_id(
-                    context.tenant_key, team.team_id, "celebration", artifact.business_date,
-                )
-                if session.get(PiDeliveryModel, celebration_key) is None:
-                    session.add(PiDeliveryModel(
-                        delivery_id=celebration_key, tenant_key=context.tenant_key,
-                        team_id=team.team_id, business_date=artifact.business_date,
-                        kind="celebration",
-                        payload={"waves": result["daily_sound_waves"],
-                                 "recipient": context.operator_id, "dataset": group},
-                    ))
-                    queued.append(celebration_key)
+                celebration_waves = float(result["daily_sound_waves"])
+        if (
+            celebration_waves is None
+            and artifact.artifact_type == SESSIONS
+            and artifact.business_date is not None
+        ):
+            day_total = session.scalar(select(func.coalesce(func.sum(DailySessionListModel.wave), 0)).where(
+                DailySessionListModel.tenant_key == team.tenant_key,
+                DailySessionListModel.team_id == team.team_id,
+                DailySessionListModel.biz_date == artifact.business_date,
+            )) or 0
+            if float(day_total) > threshold:
+                celebration_waves = float(day_total)
+        if celebration_waves is not None and artifact.business_date is not None:
+            celebration_key = delivery_id(
+                context.tenant_key, team.team_id, "celebration", artifact.business_date,
+            )
+            existing_celebration = session.get(PiDeliveryModel, celebration_key)
+            if existing_celebration is None:
+                session.add(PiDeliveryModel(
+                    delivery_id=celebration_key, tenant_key=context.tenant_key,
+                    team_id=team.team_id, business_date=artifact.business_date,
+                    kind="celebration",
+                    payload={"waves": celebration_waves,
+                             "recipient": context.operator_id, "dataset": group,
+                             "team": team.name, "threshold": threshold},
+                ))
+                queued.append(celebration_key)
+            elif not existing_celebration.message_id:
+                existing_celebration.payload = {
+                    **existing_celebration.payload,
+                    "recipient": context.operator_id, "dataset": group,
+                }
+                queued.append(celebration_key)
         for skill, result, signature in operations_results(session, team, artifact):
             op_key = delivery_id(
                 context.tenant_key, team.team_id, context.operator_id, skill,
@@ -732,7 +762,11 @@ class AgentAttachmentService:
                 target_type = "open_id"
                 target = recipient
                 if row.kind == "celebration":
-                    image_key = await self.feishu.upload_image(celebration_png(day, row.payload["waves"]))
+                    image_key = await self.feishu.upload_image(celebration_png(
+                        day, row.payload["waves"],
+                        team_name=str(row.payload.get("team") or ""),
+                        threshold=int(row.payload.get("threshold") or 300_000),
+                    ))
                     content = {"image_key": image_key}
                     reply_type = "image"
                     chat_id = self.management_chat_id or resolve_management_chat_id(

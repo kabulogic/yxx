@@ -1,6 +1,8 @@
 import html
 import re
+from functools import lru_cache
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
@@ -230,20 +232,102 @@ def business_card(
     return card
 
 
-def celebration_png(day: str, waves: float) -> bytes:
-    image = Image.new("RGB", (960, 540), "#3d0a16")
+_CELEBRATION_ASSETS = Path(__file__).resolve().parent / "assets"
+_CELEBRATION_BG = _CELEBRATION_ASSETS / "celebration_bg.jpg"
+_CELEBRATION_TROPHY = _CELEBRATION_ASSETS / "celebration_trophy.png"
+_CELEBRATION_FONT = _CELEBRATION_ASSETS / "celebration_font.ttf"
+
+
+@lru_cache(maxsize=1)
+def _celebration_background() -> Image.Image:
+    return Image.open(_CELEBRATION_BG).convert("RGB").resize((1080, 1920), Image.LANCZOS)
+
+
+@lru_cache(maxsize=1)
+def _celebration_trophy_circle() -> tuple[Image.Image, Image.Image, tuple[int, int, int, int]]:
+    source = Image.open(_CELEBRATION_TROPHY).convert("RGB").resize((1080, 1920), Image.LANCZOS)
+    radius = 250
+    box = (540 - radius, 300 - radius, 540 + radius, 300 + radius)
+    circle = source.crop(box)
+    mask = Image.new("L", circle.size, 0)
+    ImageDraw.Draw(mask).ellipse((4, 4, circle.size[0] - 4, circle.size[1] - 4), fill=255)
+    return circle, mask, box
+
+
+def _celebration_runs(text: str) -> list[tuple[bool, str]]:
+    runs: list[tuple[bool, str]] = []
+    for char in text:
+        latin = ord(char) < 128
+        if runs and runs[-1][0] == latin:
+            runs[-1] = (latin, runs[-1][1] + char)
+        else:
+            runs.append((latin, char))
+    return runs
+
+
+def _celebration_fonts(size: int) -> tuple[ImageFont.FreeTypeFont, ImageFont.FreeTypeFont]:
+    return (
+        ImageFont.truetype(str(_CELEBRATION_FONT), size),
+        ImageFont.load_default(size=size),
+    )
+
+
+def _celebration_width(text: str, size: int) -> float:
+    cjk_font, latin_font = _celebration_fonts(size)
+    return sum(
+        (latin_font if latin else cjk_font).getlength(chunk)
+        for latin, chunk in _celebration_runs(text)
+    )
+
+
+def _celebration_fit(text: str, base: int, max_width: int) -> int:
+    size = base
+    while size > 24 and _celebration_width(text, size) > max_width:
+        size -= 2
+    return size
+
+
+def _draw_celebration_text(
+    draw: ImageDraw.ImageDraw, center_x: int, center_y: int, text: str, size: int,
+    fill: str, stroke: str, stroke_width: int,
+) -> None:
+    cjk_font, latin_font = _celebration_fonts(size)
+    width = _celebration_width(text, size)
+    x = center_x - width / 2
+    for latin, chunk in _celebration_runs(text):
+        font = latin_font if latin else cjk_font
+        draw.text(
+            (x, center_y), chunk, font=font, fill=fill, anchor="lm",
+            stroke_width=stroke_width, stroke_fill=stroke,
+        )
+        x += font.getlength(chunk)
+
+
+def celebration_png(
+    day: str, waves: float, team_name: str = "", threshold: int = 300_000,
+) -> bytes:
+    image = _celebration_background().copy()
+    circle, mask, box = _celebration_trophy_circle()
+    image.paste(circle, (box[0], box[1]), mask)
     draw = ImageDraw.Draw(image)
-    for index in range(160):
-        x = index * 137 % 960
-        y = index * 83 % 540
-        draw.ellipse((x, y, x + 2 + index % 5, y + 2 + index % 5), fill="#b9793e")
-    draw.rounded_rectangle((68, 66, 892, 474), radius=36, fill="#67162a", outline="#e9b569", width=3)
-    for text, y, size in (
-        ("MILESTONE", 146, 36), (f"{waves:,.0f}", 268, 114), (f"SOUND WAVES   /   {day}", 399, 28),
-    ):
-        draw.text((480, y), text, font=ImageFont.load_default(size=size), fill="#ffe3a4", anchor="mm")
+    radius = 250
+    draw.ellipse((540 - radius, 300 - radius, 540 + radius, 300 + radius), outline="#F3D27A", width=10)
+    draw.ellipse((540 - radius + 14, 300 - radius + 14, 540 + radius - 14, 300 + radius - 14), outline="#C8963E", width=3)
+
+    _draw_celebration_text(draw, 540, 690, "喜  报", 140, "#FFE9A8", "#9E5A12", 5)
+    _draw_celebration_text(draw, 540, 810, "热 烈 祝 贺", 48, "#FFF1C9", "#7A3B08", 2)
+    if team_name:
+        size = _celebration_fit(team_name, 88, 920)
+        _draw_celebration_text(draw, 540, 950, team_name, size, "#FFFFFF", "#8C3A18", 4)
+    _draw_celebration_text(draw, 540, 1060, f"{day} 单日总音浪", 38, "#FFE9A8", "#6B2B08", 1)
+    waves_text = f"{waves:,.0f}"
+    size = _celebration_fit(waves_text, 128, 920)
+    _draw_celebration_text(draw, 540, 1190, waves_text, size, "#FFE9A8", "#9E5A12", 4)
+    footer = f"单日音浪突破 {threshold:,}，再创佳绩！"
+    size = _celebration_fit(footer, 32, 900)
+    _draw_celebration_text(draw, 540, 1300, footer, size, "#FFF3D0", "#6B2B08", 1)
     output = BytesIO()
-    image.save(output, format="PNG")
+    image.save(output, format="PNG", optimize=True)
     return output.getvalue()
 
 

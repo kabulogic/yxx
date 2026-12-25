@@ -837,6 +837,7 @@ def create_admin_router(
             )
         return service.save_notification_setting(
             session, user.tenant_key, payload.chat_id, payload.chat_name, user,
+            payload.celebration_threshold,
         )
 
     # ---------------------------------------------------------------- audit
