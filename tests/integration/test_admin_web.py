@@ -740,22 +740,77 @@ async def test_supervisor_role_scope(tmp_path) -> None:
             json={"live_room": "越权"},
         )
         assert denied_team.status_code == 403
-        denied_permissions = await supervisor_client.get("/api/admin/sensitive-permissions")
-        assert denied_permissions.status_code == 403
         denied_audit = await supervisor_client.get("/api/admin/audit-logs")
         assert denied_audit.status_code == 403
-        denied_edit = await supervisor_client.patch(
-            f"/api/admin/users/{operator['user_id']}",
+
+        # Supervisor can create a team under themselves or a managed operator.
+        created_team = await supervisor_client.post(
+            "/api/admin/teams",
             headers=auth_headers(csrf),
-            json={"name": "越权修改"},
+            json={"name": "主管新建团", "owner_operator_id": operator["user_id"]},
         )
-        assert denied_edit.status_code == 403
+        assert created_team.status_code == 200, created_team.text
+        assert created_team.json()["owner_operator_id"] == operator["user_id"]
         denied_team_create = await supervisor_client.post(
             "/api/admin/teams",
             headers=auth_headers(csrf),
-            json={"name": "越权团", "owner_operator_id": supervisor["user_id"]},
+            json={"name": "越权团", "owner_operator_id": other["user_id"]},
         )
         assert denied_team_create.status_code == 403
+
+        # Supervisor manages managed operators only, never themselves or others.
+        edited_operator = await supervisor_client.patch(
+            f"/api/admin/users/{operator['user_id']}",
+            headers=auth_headers(csrf),
+            json={"name": "主管修改的运营"},
+        )
+        assert edited_operator.status_code == 200, edited_operator.text
+        assert edited_operator.json()["name"] == "主管修改的运营"
+        denied_edit_self = await supervisor_client.patch(
+            f"/api/admin/users/{supervisor['user_id']}",
+            headers=auth_headers(csrf),
+            json={"name": "改自己"},
+        )
+        assert denied_edit_self.status_code == 403
+        denied_edit_other = await supervisor_client.patch(
+            f"/api/admin/users/{other['user_id']}",
+            headers=auth_headers(csrf),
+            json={"name": "越权修改"},
+        )
+        assert denied_edit_other.status_code == 403
+        denied_role = await supervisor_client.patch(
+            f"/api/admin/users/{operator['user_id']}",
+            headers=auth_headers(csrf),
+            json={"role": "supervisor"},
+        )
+        assert denied_role.status_code == 403
+
+        # Supervisor can manage sensitive permissions of managed operators.
+        operators_overview = await supervisor_client.get("/api/admin/sensitive-permissions")
+        assert operators_overview.status_code == 200, operators_overview.text
+        overview_ids = {item["user_id"] for item in operators_overview.json()["operators"]}
+        assert overview_ids == {operator["user_id"]}
+        permission_update = await supervisor_client.put(
+            f"/api/admin/users/{operator['user_id']}/sensitive-permissions",
+            headers=auth_headers(csrf),
+            json={"performance": True, "fans": False, "anchor_support": True},
+        )
+        assert permission_update.status_code == 200, permission_update.text
+        assert permission_update.json()["permissions"] == {
+            "performance": True, "fans": False, "anchor_support": True,
+        }
+        own_permission_update = await supervisor_client.put(
+            f"/api/admin/users/{supervisor['user_id']}/sensitive-permissions",
+            headers=auth_headers(csrf),
+            json={"performance": True, "fans": True, "anchor_support": True},
+        )
+        assert own_permission_update.status_code == 403
+        foreign_permission_update = await supervisor_client.put(
+            f"/api/admin/users/{other['user_id']}/sensitive-permissions",
+            headers=auth_headers(csrf),
+            json={"performance": True, "fans": True, "anchor_support": True},
+        )
+        assert foreign_permission_update.status_code == 403
 
     with factory() as session:
         saved = session.get(AnchorModel, ("tenant-s", anchor["anchor_id"]))

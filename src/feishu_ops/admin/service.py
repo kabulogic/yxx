@@ -261,7 +261,6 @@ def accessible_team_ids(session: Session, user: UserModel) -> list[str]:
                 UserModel.tenant_key == user.tenant_key,
                 UserModel.manager_id == user.user_id,
                 UserModel.role == "operator",
-                UserModel.status == "active",
             )
         ).all())
         return sorted({
@@ -627,6 +626,28 @@ def list_users(session: Session, tenant_key: str) -> list[dict[str, Any]]:
     return result
 
 
+def _can_manage_operator(actor: UserModel, target: UserModel) -> bool:
+    return (
+        actor.role == "supervisor"
+        and actor.status == "active"
+        and target.role == "operator"
+        and target.manager_id == actor.user_id
+        and target.user_id != actor.user_id
+    )
+
+
+def _require_manage_user(actor: UserModel, target: UserModel) -> None:
+    if actor.role == "director" and actor.status == "active":
+        return
+    if actor.role == "supervisor" and actor.status == "active":
+        if target.user_id == actor.user_id:
+            _fail(403, "运营主管不能修改自己的账号")
+        if not _can_manage_operator(actor, target):
+            _fail(403, "运营主管只能管理自己管辖的运营")
+        return
+    _fail(403, "仅总监和运营主管可以管理用户")
+
+
 def create_user(
     session: Session, tenant_key: str, payload: UserCreateRequest, actor: UserModel
 ) -> dict[str, Any]:
@@ -704,6 +725,13 @@ def update_user(
     actor: UserModel,
 ) -> dict[str, Any]:
     user = _user_or_404(session, tenant_key, user_id)
+    _require_manage_user(actor, user)
+    if actor.role == "supervisor":
+        if "role" in fields_set and payload.role is not None and payload.role != user.role:
+            _fail(403, "运营主管不能修改运营角色")
+        if "manager_id" in fields_set and payload.manager_id not in {None, actor.user_id}:
+            _fail(403, "运营主管只能管理自己名下的运营")
+        fields_set = fields_set - {"role", "manager_id"}
     before: dict[str, Any] = {}
     if "name" in fields_set and payload.name is not None:
         if not payload.name.strip():
@@ -867,6 +895,8 @@ def build_bind_link(
     actor_role: str | None = None,
 ) -> dict[str, Any]:
     user = _user_or_404(session, tenant_key, user_id)
+    if actor is not None:
+        _require_manage_user(actor, user)
     expires = int(time.time()) + 15 * 60
     token = sign_payload(
         {"k": "bind", "t": tenant_key, "u": user.user_id, "exp": expires}, secret,
@@ -890,6 +920,7 @@ def unbind_feishu(
     session: Session, tenant_key: str, user_id: str, actor: UserModel
 ) -> dict[str, Any]:
     user = _user_or_404(session, tenant_key, user_id)
+    _require_manage_user(actor, user)
     old = user.feishu_open_id
     user.feishu_open_id = None
     record_audit(
@@ -1009,7 +1040,14 @@ def create_team(
     _tenant_or_404(session, tenant_key)
     name = payload.name.strip()
     aliases = _validate_team_name_and_aliases(session, tenant_key, name, payload.aliases)
-    _validate_owner(session, tenant_key, payload.owner_operator_id)
+    owner = _validate_owner(session, tenant_key, payload.owner_operator_id)
+    if actor.role == "supervisor":
+        if owner.user_id != actor.user_id and not (
+            owner.role == "operator" and owner.manager_id == actor.user_id
+        ):
+            _fail(403, "运营主管只能新建本人或自己管辖运营名下的团队")
+    elif actor.role != "director":
+        _fail(403, "仅总监和运营主管可以新建团队")
     if payload.guarantee_sound_waves is not None and payload.guarantee_sound_waves < 0:
         _fail(400, "保底音浪不能为负数")
     _validate_chat(session, tenant_key, payload.reminder_chat_id)
@@ -1785,6 +1823,7 @@ def delete_user(
         _fail(400, "不能删除自己")
     if user.role == "director":
         _fail(403, "总监账号请由平台管理员处理")
+    _require_manage_user(actor, user)
     if user.role == "supervisor":
         managed = session.scalars(
             select(UserModel).where(
@@ -1966,14 +2005,21 @@ def set_sensitive_permissions(
     actor: UserModel,
 ) -> dict[str, Any]:
     target = _user_or_404(session, tenant_key, user_id)
+    if actor.status != "active":
+        _fail(403, "账号不可用")
+    if actor.role == "supervisor":
+        if target.user_id == actor.user_id:
+            _fail(403, "运营主管不能修改自身的权限")
+        if target.role != "operator" or target.manager_id != actor.user_id:
+            _fail(403, "运营主管只能管理自己管辖运营的权限")
+    elif actor.role != "director":
+        _fail(403, "仅总监和运营主管可以配置敏感权限")
     if target.role == "director":
         _fail(400, "总监拥有全部权限，无需配置敏感权限")
     if target.role != "operator":
         _fail(400, "只有运营可以配置敏感权限")
     if target.status != "active":
         _fail(400, "不能给已停用的用户配置权限")
-    if actor.role != "director" or actor.status != "active":
-        _fail(403, "仅总监可以配置敏感权限")
     changed: dict[str, Any] = {}
     for dataset, enabled in flags.items():
         if dataset not in SENSITIVE_DATASETS:
@@ -2033,13 +2079,16 @@ def set_sensitive_permissions(
     }
 
 
-def list_operator_sensitive_permissions(session: Session, tenant_key: str) -> list[dict[str, Any]]:
-    users = session.scalars(
-        select(UserModel).where(
-            UserModel.tenant_key == tenant_key,
-            UserModel.role == "operator",
-        ).order_by(UserModel.created_at)
-    ).all()
+def list_operator_sensitive_permissions(
+    session: Session, tenant_key: str, manager_id: str | None = None,
+) -> list[dict[str, Any]]:
+    query = select(UserModel).where(
+        UserModel.tenant_key == tenant_key,
+        UserModel.role == "operator",
+    )
+    if manager_id is not None:
+        query = query.where(UserModel.manager_id == manager_id)
+    users = session.scalars(query.order_by(UserModel.created_at)).all()
     teams = session.scalars(
         select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
     ).all()

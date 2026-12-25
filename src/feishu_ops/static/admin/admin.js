@@ -447,11 +447,13 @@ async function renderUsers(main) {
   const isDirector = state.me.role === 'director';
   const isSupervisor = state.me.role === 'supervisor';
   const managers = users.filter((u) => u.role === 'director' || u.role === 'supervisor');
+  const canManage = (u) => isDirector || (isSupervisor && u.role === 'operator' && u.manager_id === state.me.user_id);
+  const showActions = isDirector || isSupervisor;
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 用户管理</div><h2>用户管理</h2></div>
       <button class="btn btn-primary" id="create-user-btn">${isSupervisor ? '+ 新增运营' : '+ 新增用户'}</button></div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>姓名</th><th>角色</th><th>所属上级</th><th>负责团</th><th>飞书账号</th><th>状态</th>${isDirector ? '<th>操作</th>' : ''}</tr></thead>
+      <thead><tr><th>姓名</th><th>角色</th><th>所属上级</th><th>负责团</th><th>飞书账号</th><th>状态</th>${showActions ? '<th>操作</th>' : ''}</tr></thead>
       <tbody>${users.map((u) => {
         const managerName = u.manager_name || ((users.find((x) => x.user_id === u.manager_id) || {}).name) || '';
         return `<tr>
@@ -461,13 +463,13 @@ async function renderUsers(main) {
           <td>${u.managed_teams.length ? u.managed_teams.map((t) => `<span class="chip">${esc(t.name)}</span>`).join(' ') : '<span class="muted">—</span>'}</td>
           <td>${u.feishu_bound ? `<span class="mono">${esc((u.feishu_open_id || '').slice(0, 8))}***</span>` : '<span class="tag tag-orange">未绑定</span>'}</td>
           <td><span class="tag ${u.status === 'active' ? 'tag-green' : 'tag-red'}">${u.status === 'active' ? '启用' : '停用'}</span></td>
-          ${isDirector ? `<td><div class="actions">
+          ${showActions ? `<td>${canManage(u) ? `<div class="actions">
             <button class="btn-link" data-edit-user="${esc(u.user_id)}">编辑</button>
             <button class="btn-link" data-permission-user="${esc(u.user_id)}">权限管理</button>
             ${u.role !== 'director' ? `<button class="btn-link" data-bind-user="${esc(u.user_id)}">绑定飞书</button>` : ''}
             ${u.feishu_bound ? `<button class="btn-link" data-unbind-user="${esc(u.user_id)}">解绑</button>` : ''}
             ${u.role !== 'director' && u.user_id !== state.me.user_id ? `<button class="btn-link" data-delete-user="${esc(u.user_id)}">删除</button>` : ''}
-          </div></td>` : ''}
+          </div>` : '<span class="muted small">—</span>'}</td>` : ''}
         </tr>`;
       }).join('')}</tbody></table></div>
       ${users.length ? '' : '<div class="empty">还没有用户</div>'}</div>`;
@@ -528,7 +530,7 @@ async function renderUsers(main) {
   };
 
   document.getElementById('create-user-btn').addEventListener('click', () => openUserForm(null));
-  if (isDirector) {
+  {
     main.querySelectorAll('[data-edit-user]').forEach((btn) => btn.addEventListener('click', () => openUserForm(users.find((u) => u.user_id === btn.dataset.editUser))));
     main.querySelectorAll('[data-permission-user]').forEach((btn) => btn.addEventListener('click', () => {
       openUserPermissionModal(users.find((u) => u.user_id === btn.dataset.permissionUser));
@@ -565,9 +567,12 @@ async function renderUsers(main) {
 
 // ---------------------------------------------------------------- teams
 function teamFormHtml(team, users, chats = [], chatError = '') {
-  const operators = users.filter((u) => (
-    u.status === 'active' && (u.role === 'operator' || u.role === 'supervisor')
-  ));
+  const isSupervisorViewer = state.me.role === 'supervisor';
+  const operators = isSupervisorViewer
+    ? users.filter((u) => u.status === 'active' && (
+      u.user_id === state.me.user_id || (u.role === 'operator' && u.manager_id === state.me.user_id)
+    ))
+    : users.filter((u) => u.status === 'active' && (u.role === 'operator' || u.role === 'supervisor'));
   const noOperators = operators.length === 0;
   const currentChat = team ? team.reminder_chat_id || '' : '';
   const chatOptions = chats.map((c) => ({ value: c.chat_id, label: `${c.name}（${c.chat_id}）` }));
@@ -596,7 +601,7 @@ async function renderTeams(main) {
   ]);
   state.teams = teams;
   const canEdit = state.me.role === 'director' || state.me.role === 'supervisor';
-  const canCreate = state.me.role === 'director';
+  const canCreate = state.me.role === 'director' || state.me.role === 'supervisor';
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 团队管理</div><h2>团队管理</h2></div>
       ${canCreate ? '<button class="btn btn-primary" id="create-team-btn">+ 新增团队</button>' : ''}</div>

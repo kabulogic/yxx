@@ -441,7 +441,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         return service.update_user(
             session,
             user.tenant_key,
@@ -458,7 +458,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         return service.build_bind_link(
             session,
             user.tenant_key,
@@ -474,7 +474,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         return service.unbind_feishu(session, user.tenant_key, user_id, user)
 
     @admin_router.delete("/users/{user_id}")
@@ -483,7 +483,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         return service.delete_user(session, user.tenant_key, user_id, user)
 
     # ---------------------------------------------------------------- teams
@@ -501,7 +501,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         return service.create_team(session, user.tenant_key, payload, user)
 
     @admin_router.get("/teams/{team_id}")
@@ -714,8 +714,11 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
-        items = service.list_operator_sensitive_permissions(session, user.tenant_key)
+        require_admin_role(user)
+        manager_id = user.user_id if user.role == "supervisor" else None
+        items = service.list_operator_sensitive_permissions(
+            session, user.tenant_key, manager_id,
+        )
         return {"operators": items, "labels": service.SENSITIVE_DATASETS}
 
     @admin_router.get("/users/{user_id}/sensitive-permissions")
@@ -724,10 +727,16 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         target = session.get(UserModel, (user.tenant_key, user_id))
         if target is None:
             raise HTTPException(status_code=404, detail="用户不存在")
+        if (
+            user.role == "supervisor"
+            and target.user_id != user.user_id
+            and not (target.role == "operator" and target.manager_id == user.user_id)
+        ):
+            raise HTTPException(status_code=403, detail="运营主管只能查看自己管辖运营的权限")
         return {
             "user_id": target.user_id,
             "role": target.role,
@@ -742,7 +751,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
-        require_director(user)
+        require_admin_role(user)
         return service.set_sensitive_permissions(
             session,
             user.tenant_key,
