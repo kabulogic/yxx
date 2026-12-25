@@ -8,7 +8,7 @@ const state = {
   teams: [],
   anchors: [],
   pending: [],
-  anchorFilters: { stage: '', real: '', team: '', status: [], photo: [], hasStage: [], hasReal: [], gender: [], hasTeam: [] },
+  anchorFilters: { status: [], photo: [], hasStage: [], hasReal: [], gender: [], hasTeam: [] },
   permissionsMeta: null,
   selectedUserId: null,
   selectedTeamId: null,
@@ -917,8 +917,7 @@ async function renderAnchors(main) {
   const anchors = await api('/api/admin/anchors');
   state.anchors = anchors;
   const canEdit = state.me.role === 'director' || state.me.role === 'supervisor';
-  const filters = state.anchorFilters || { stage: '', real: '', team: '', status: [], photo: [], hasStage: [], hasReal: [], gender: [], hasTeam: [] };
-  const teamNames = [...new Set(anchors.flatMap((a) => (a.teams || []).map((t) => t.name)))].sort();
+  const filters = state.anchorFilters || { status: [], photo: [], hasStage: [], hasReal: [], gender: [], hasTeam: [] };
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">首页 / 主播管理</div><h2>主播管理</h2></div>
       ${canEdit ? `<div class="actions">
@@ -927,13 +926,6 @@ async function renderAnchors(main) {
         <button class="btn btn-primary" id="create-anchor-btn">+ 新增主播</button>
       </div>` : ''}</div>
     <div class="card">
-      <div class="toolbar filter-toolbar">
-        <input id="anchor-filter-stage" type="text" placeholder="搜索艺名" value="${esc(filters.stage)}" />
-        <input id="anchor-filter-real" type="text" placeholder="搜索真实姓名" value="${esc(filters.real)}" />
-        <input id="anchor-filter-team" type="text" list="anchor-team-list" placeholder="所属团（可输入）" value="${esc(filters.team)}" />
-        <datalist id="anchor-team-list">${teamNames.map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
-        <button class="btn" id="anchor-filter-reset">重置</button>
-      </div>
       <div class="table-wrap" id="anchor-table-wrap"></div>
     </div>`;
   const tableWrap = document.getElementById('anchor-table-wrap');
@@ -1176,9 +1168,6 @@ async function renderAnchors(main) {
   }
 
   function renderRows() {
-    const stage = (filters.stage || '').trim().toLowerCase();
-    const real = (filters.real || '').trim().toLowerCase();
-    const team = (filters.team || '').trim().toLowerCase();
     const statusFilter = filters.status || [];
     const photoFilter = filters.photo || [];
     const stageFilter = filters.hasStage || [];
@@ -1186,9 +1175,6 @@ async function renderAnchors(main) {
     const genderFilter = filters.gender || [];
     const teamFilter = filters.hasTeam || [];
     const filtered = anchors.filter((a) => {
-      if (stage && !String(a.stage_name || '').toLowerCase().includes(stage)) return false;
-      if (real && !String(a.real_name || '').toLowerCase().includes(real)) return false;
-      if (team && !(a.teams || []).some((t) => String(t.name || '').toLowerCase().includes(team))) return false;
       if (statusFilter.length && !statusFilter.includes(a.status)) return false;
       if (photoFilter.length) {
         const match = photoFilter.some((value) => value === 'has' ? !!a.photo_url : value === 'none' ? !a.photo_url : false);
@@ -1208,8 +1194,7 @@ async function renderAnchors(main) {
       }
       return true;
     });
-    const hasFilter = !!(stage || real || team
-      || statusFilter.length || photoFilter.length || stageFilter.length || realFilter.length
+    const hasFilter = !!(statusFilter.length || photoFilter.length || stageFilter.length || realFilter.length
       || genderFilter.length || teamFilter.length);
     const active = (key) => (filters[filterKeys[key]] || []).length > 0;
     const filterHeader = (key, label) => `<th><div class="col-head${active(key) ? ' active' : ''}" data-filter-trigger="${key}" role="button" tabindex="0" title="点击筛选${label}"><span>${label}</span><span class="filter-icon"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 3h12l-4.5 5v4.2l-3 1.3V8z"></path></svg></span></div></th>`;
@@ -1242,25 +1227,6 @@ async function renderAnchors(main) {
     }
   }
 
-  function syncFilters() {
-    filters.stage = document.getElementById('anchor-filter-stage').value;
-    filters.real = document.getElementById('anchor-filter-real').value;
-    filters.team = document.getElementById('anchor-filter-team').value;
-    state.anchorFilters = { ...filters };
-    renderRows();
-  }
-
-  ['anchor-filter-stage', 'anchor-filter-real', 'anchor-filter-team'].forEach((id) => {
-    document.getElementById(id).addEventListener('input', syncFilters);
-    document.getElementById(id).addEventListener('change', syncFilters);
-  });
-  document.getElementById('anchor-filter-reset').addEventListener('click', () => {
-    state.anchorFilters = {
-      stage: '', real: '', team: '', status: [],
-      photo: [], hasStage: [], hasReal: [], gender: [], hasTeam: [],
-    };
-    renderAnchors(main);
-  });
   if (canEdit) {
     document.getElementById('create-anchor-btn').addEventListener('click', () => openAnchorForm(null));
     document.getElementById('anchor-import-btn').addEventListener('click', () => openAnchorImportModal());
