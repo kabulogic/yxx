@@ -232,3 +232,13 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 - 存储：`notification_settings` 表（每个公司一条）；`source` 为 `database` / `env` / `none`。
 - 读取优先级：后台配置 > `FEISHU_MANAGEMENT_CHAT_ID` > 私聊回退。
 - 保存时写入审计日志（`resource_type=notification_setting`）。
+
+## 团队-主播关系状态与换团（2026-12-25）
+
+- `team_anchors` 新增 `status`（`active` 在团 / `transferred` 换团 / `suspended` 停播 / `terminated` 解约）和 `transfer_team_id`（换团去向团）。
+- 团队详情主播列表列调整为：主播、首播日期、离团日期、状态、操作；不再展示「加入日期」。
+- 状态展示：在团、换团（去向团名）、停播、解约。历史已离团且无去向的记录迁移后状态为解约。
+- 操作列增加【换团】：只有状态为在团的记录可换团；确认后原团记录状态改为「换团（目标团）」、离团日期更新为当天；目标团新增（或重新启用）该主播为在团，首播日期待补齐。
+- 换团范围：运营主管只能换到自己可见的团（自己名下及自己管辖运营名下的团）；总监可换到任意启用团。
+- 编辑团-主播关系时可设置状态为在团/停播/解约（已换团记录不可改状态），选择在团会清空离团日期；停播/解约默认将离团日期设为当天。
+- 接口：`POST /api/admin/teams/{team_id}/anchor/{anchor_id}/transfer`，body `{ "to_team_id": "..." }`。

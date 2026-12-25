@@ -1077,3 +1077,188 @@ async def test_notification_settings_configured_by_director_only(tmp_path, monke
         )
         assert resolve_management_chat_id(session, "tenant-n") == "oc_notify_group"
         assert resolve_management_chat_id(session, "tenant-other") == "oc_env_group"
+
+
+@pytest.mark.asyncio
+async def test_team_anchor_status_and_transfer_scope(tmp_path) -> None:
+    from datetime import date
+
+    factory = session_factory(tmp_path / "transfer.db")
+    app = create_app(settings(), admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        csrf = await login_platform(client)
+        created = await client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={"name": "转移公司", "tenant_key": "tenant-t", "director_name": "转移总监"},
+        )
+        assert created.status_code == 200
+        director_id = created.json()["director"]["user_id"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-t", director_id)
+        supervisor = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "转移主管", "role": "supervisor"},
+            )
+        ).json()
+        other_operator = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "其他运营"},
+            )
+        ).json()
+
+    team_b_id = ""
+    team_c_id = ""
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as supervisor_client:
+        csrf = await login_user(supervisor_client, "tenant-t", supervisor["user_id"])
+        managed_operator = (
+            await supervisor_client.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "主管运营"},
+            )
+        ).json()
+        anchor = (
+            await supervisor_client.post(
+                "/api/admin/anchors",
+                headers=auth_headers(csrf),
+                json={"stage_name": "转移主播", "gender": "male"},
+            )
+        ).json()
+        team_a = (
+            await supervisor_client.post(
+                "/api/admin/teams",
+                headers=auth_headers(csrf),
+                json={"name": "A团", "owner_operator_id": supervisor["user_id"]},
+            )
+        ).json()
+        team_b = (
+            await supervisor_client.post(
+                "/api/admin/teams",
+                headers=auth_headers(csrf),
+                json={"name": "B团", "owner_operator_id": managed_operator["user_id"]},
+            )
+        ).json()
+        team_b_id = team_b["team_id"]
+        add = await supervisor_client.post(
+            f"/api/admin/teams/{team_a['team_id']}/anchor",
+            headers=auth_headers(csrf),
+            json={"anchor_id": anchor["anchor_id"], "first_live_date": "2026-12-01"},
+        )
+        assert add.status_code == 200, add.text
+        assert add.json()["anchors"][0]["team_status"] == "active"
+
+        # Supervisor cannot transfer to a team outside their scope.
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as director2:
+            csrf2 = await login_user(director2, "tenant-t", director_id)
+            team_c = (
+                await director2.post(
+                    "/api/admin/teams",
+                    headers=auth_headers(csrf2),
+                    json={"name": "C团", "owner_operator_id": other_operator["user_id"]},
+                )
+            ).json()
+            team_c_id = team_c["team_id"]
+        denied_transfer = await supervisor_client.post(
+            f"/api/admin/teams/{team_a['team_id']}/anchor/{anchor['anchor_id']}/transfer",
+            headers=auth_headers(csrf),
+            json={"to_team_id": team_c_id},
+        )
+        assert denied_transfer.status_code == 403
+
+        # Supervisor transfers to a team owned by a managed operator.
+        transfer = await supervisor_client.post(
+            f"/api/admin/teams/{team_a['team_id']}/anchor/{anchor['anchor_id']}/transfer",
+            headers=auth_headers(csrf),
+            json={"to_team_id": team_b_id},
+        )
+        assert transfer.status_code == 200, transfer.text
+        source_anchor = transfer.json()["anchors"][0]
+        assert source_anchor["team_status"] == "transferred"
+        assert source_anchor["transfer_team_name"] == "B团"
+        assert source_anchor["left_at"] == date.today().isoformat()
+        assert source_anchor["is_active"] is False
+        target_detail = await supervisor_client.get(f"/api/admin/teams/{team_b_id}")
+        assert target_detail.status_code == 200
+        target_anchor = target_detail.json()["anchors"][0]
+        assert target_anchor["anchor_id"] == anchor["anchor_id"]
+        assert target_anchor["team_status"] == "active"
+        assert target_anchor["is_active"] is True
+        assert target_anchor["first_live_date"] is None
+
+        # A transferred link cannot be transferred again.
+        second = await supervisor_client.post(
+            f"/api/admin/teams/{team_a['team_id']}/anchor/{anchor['anchor_id']}/transfer",
+            headers=auth_headers(csrf),
+            json={"to_team_id": team_b_id},
+        )
+        assert second.status_code == 400
+
+        # Status editing: suspended / terminated / active.
+        anchor2 = (
+            await supervisor_client.post(
+                "/api/admin/anchors",
+                headers=auth_headers(csrf),
+                json={"stage_name": "状态主播", "gender": "female"},
+            )
+        ).json()
+        await supervisor_client.post(
+            f"/api/admin/teams/{team_a['team_id']}/anchor",
+            headers=auth_headers(csrf),
+            json={"anchor_id": anchor2["anchor_id"]},
+        )
+        suspended = await supervisor_client.patch(
+            f"/api/admin/teams/{team_a['team_id']}/anchor/{anchor2['anchor_id']}",
+            headers=auth_headers(csrf),
+            json={"status": "suspended"},
+        )
+        assert suspended.status_code == 200, suspended.text
+        rows = {item["anchor_id"]: item for item in suspended.json()["anchors"]}
+        assert rows[anchor2["anchor_id"]]["team_status"] == "suspended"
+        assert rows[anchor2["anchor_id"]]["is_active"] is False
+        assert rows[anchor2["anchor_id"]]["left_at"] == date.today().isoformat()
+        terminated = await supervisor_client.patch(
+            f"/api/admin/teams/{team_a['team_id']}/anchor/{anchor2['anchor_id']}",
+            headers=auth_headers(csrf),
+            json={"status": "terminated"},
+        )
+        assert terminated.status_code == 200
+        back_active = await supervisor_client.patch(
+            f"/api/admin/teams/{team_a['team_id']}/anchor/{anchor2['anchor_id']}",
+            headers=auth_headers(csrf),
+            json={"status": "active"},
+        )
+        assert back_active.status_code == 200
+        rows = {item["anchor_id"]: item for item in back_active.json()["anchors"]}
+        assert rows[anchor2["anchor_id"]]["team_status"] == "active"
+        assert rows[anchor2["anchor_id"]]["is_active"] is True
+        assert rows[anchor2["anchor_id"]]["left_at"] is None
+        invalid_status = await supervisor_client.patch(
+            f"/api/admin/teams/{team_a['team_id']}/anchor/{anchor2['anchor_id']}",
+            headers=auth_headers(csrf),
+            json={"status": "transferred"},
+        )
+        assert invalid_status.status_code == 400
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-t", director_id)
+        # Director can transfer an in-team anchor from B to C.
+        moved = await director.post(
+            f"/api/admin/teams/{team_b_id}/anchor/{anchor['anchor_id']}/transfer",
+            headers=auth_headers(csrf),
+            json={"to_team_id": team_c_id},
+        )
+        assert moved.status_code == 200, moved.text
+        source = moved.json()["anchors"][0]
+        assert source["team_status"] == "transferred"
+        assert source["transfer_team_name"] == "C团"
+        target = await director.get(f"/api/admin/teams/{team_c_id}")
+        assert target.status_code == 200
+        assert target.json()["anchors"][0]["team_status"] == "active"

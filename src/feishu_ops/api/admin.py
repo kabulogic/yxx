@@ -27,6 +27,7 @@ from feishu_ops.admin.schemas import (
     PlatformLoginRequest,
     SensitivePermissionsRequest,
     TeamAnchorCreateRequest,
+    TeamAnchorTransferRequest,
     TeamAnchorUpdateRequest,
     TeamCreateRequest,
     TeamUpdateRequest,
@@ -590,6 +591,20 @@ def create_admin_router(
     ) -> dict[str, Any]:
         require_admin_role(user)
         return service.import_anchor_files(session, user.tenant_key, payload, user)
+
+    @admin_router.post("/teams/{team_id}/anchor/{anchor_id}/transfer")
+    def admin_transfer_team_anchor(
+        team_id: str,
+        anchor_id: str,
+        payload: TeamAnchorTransferRequest,
+        session: Session = Depends(db_session),
+        user: UserModel = Depends(current_user),
+    ) -> dict[str, Any]:
+        require_admin_role(user)
+        require_team_access(session, user, team_id)
+        return service.transfer_team_anchor(
+            session, user.tenant_key, team_id, anchor_id, payload.to_team_id, user,
+        )
 
     @admin_router.get("/anchors/{anchor_id}/photo")
     def admin_anchor_photo(

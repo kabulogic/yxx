@@ -649,6 +649,21 @@ async function renderTeams(main) {
   }));
 }
 
+function teamAnchorStatusValue(anchor) {
+  if (anchor.team_status) return anchor.team_status;
+  return anchor.is_active ? 'active' : 'terminated';
+}
+
+function teamAnchorStatusHtml(anchor) {
+  const status = teamAnchorStatusValue(anchor);
+  if (status === 'active') return '<span class="tag tag-green">在团</span>';
+  if (status === 'transferred') {
+    return `<span class="tag tag-blue">换团${anchor.transfer_team_name ? `（${esc(anchor.transfer_team_name)}）` : ''}</span>`;
+  }
+  if (status === 'suspended') return '<span class="tag tag-orange">停播</span>';
+  return '<span class="tag tag-red">解约</span>';
+}
+
 async function renderTeamDetail(main) {
   const teamId = state.selectedTeamId;
   if (!teamId) { state.view = 'teams'; return renderView(); }
@@ -671,14 +686,21 @@ async function renderTeamDetail(main) {
       <div class="page-head" style="margin-bottom:10px"><h3 style="margin:0">团内主播（${team.anchors.length}）</h3>
         ${canEdit ? '<button class="btn btn-primary btn-small" id="add-team-anchor-btn">+ 添加主播</button>' : ''}</div>
       <div class="table-wrap"><table>
-        <thead><tr><th>主播</th><th>首播日期</th><th>加入日期</th><th>停播/解约日期</th><th>在团</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
-        <tbody>${team.anchors.length ? team.anchors.map((a) => `<tr>
+        <thead><tr><th>主播</th><th>首播日期</th><th>离团日期</th><th>状态</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
+        <tbody>${team.anchors.length ? team.anchors.map((a) => {
+          const anchorStatus = teamAnchorStatusValue(a);
+          return `<tr>
           <td>${esc(a.stage_name)}${a.real_name ? `<span class="muted small">（${esc(a.real_name)}）</span>` : ''}</td>
           <td>${a.first_live_date ? esc(a.first_live_date) : '<span class="tag tag-orange">待补齐</span>'}</td>
-          <td>${esc(a.joined_at || '')}</td><td>${esc(a.left_at || '—')}</td>
-          <td>${a.is_active ? '<span class="tag tag-green">在团</span>' : '<span class="tag">已离团</span>'}</td>
-          ${canEdit ? `<td><div class="actions"><button class="btn-link" data-edit-ta="${esc(a.anchor_id)}">编辑</button>${a.is_active ? `<button class="btn-link" data-remove-ta="${esc(a.anchor_id)}">移除</button>` : ''}</div></td>` : ''}
-        </tr>`).join('') : `<tr><td colspan="${canEdit ? 6 : 5}"><div class="empty">还没有主播</div></td></tr>`}</tbody>
+          <td>${esc(a.left_at || '—')}</td>
+          <td>${teamAnchorStatusHtml(a)}</td>
+          ${canEdit ? `<td><div class="actions">
+            <button class="btn-link" data-edit-ta="${esc(a.anchor_id)}">编辑</button>
+            ${anchorStatus === 'active' ? `<button class="btn-link" data-transfer-ta="${esc(a.anchor_id)}">换团</button>` : ''}
+            ${anchorStatus === 'active' ? `<button class="btn-link" data-remove-ta="${esc(a.anchor_id)}">移除</button>` : ''}
+          </div></td>` : ''}
+        </tr>`;
+        }).join('') : `<tr><td colspan="${canEdit ? 5 : 4}"><div class="empty">还没有主播</div></td></tr>`}</tbody>
       </table></div>
     </div>`;
 
@@ -737,24 +759,34 @@ async function renderTeamDetail(main) {
     });
     main.querySelectorAll('[data-edit-ta]').forEach((btn) => btn.addEventListener('click', () => {
       const anchor = team.anchors.find((a) => a.anchor_id === btn.dataset.editTa);
+      const status = teamAnchorStatusValue(anchor);
+      const statusField = status === 'transferred'
+        ? `<div class="field"><label>状态</label><div>${teamAnchorStatusHtml(anchor)}</div></div>`
+        : `<div class="field"><label>状态</label><select id="ta-status">
+            <option value="active"${status === 'active' ? ' selected' : ''}>在团</option>
+            <option value="suspended"${status === 'suspended' ? ' selected' : ''}>停播</option>
+            <option value="terminated"${status === 'terminated' ? ' selected' : ''}>解约</option>
+          </select></div>`;
       const mask = modal(`<h3>编辑团-主播关系</h3>
         <form id="ta-edit-form">
           ${formField('首播日期', `<input id="ta-first-live" type="date" value="${esc(anchor.first_live_date || '')}" />`)}
           ${formField('加入日期', `<input id="ta-joined" type="date" value="${esc(anchor.joined_at || '')}" />`)}
-          ${formField('停播/解约日期', `<input id="ta-left" type="date" value="${esc(anchor.left_at || '')}" />`)}
-          <div class="field"><label>是否在团</label><select id="ta-active"><option value="true"${anchor.is_active ? ' selected' : ''}>是</option><option value="false"${!anchor.is_active ? ' selected' : ''}>否</option></select></div>
+          ${formField('离团日期', `<input id="ta-left" type="date" value="${esc(anchor.left_at || '')}" />`)}
+          ${statusField}
           <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
         </form>`, true);
       closeOn(mask, '[data-close]');
       mask.querySelector('#ta-edit-form').addEventListener('submit', async (event) => {
         event.preventDefault();
+        const payload = {
+          first_live_date: mask.querySelector('#ta-first-live').value || null,
+          joined_at: mask.querySelector('#ta-joined').value || null,
+          left_at: mask.querySelector('#ta-left').value || null,
+        };
+        const statusSelect = mask.querySelector('#ta-status');
+        if (statusSelect) payload.status = statusSelect.value;
         try {
-          await api(`/api/admin/teams/${teamId}/anchor/${anchor.anchor_id}`, { method: 'PATCH', body: {
-            first_live_date: mask.querySelector('#ta-first-live').value || null,
-            joined_at: mask.querySelector('#ta-joined').value || null,
-            left_at: mask.querySelector('#ta-left').value || null,
-            is_active: mask.querySelector('#ta-active').value === 'true',
-          }});
+          await api(`/api/admin/teams/${teamId}/anchor/${anchor.anchor_id}`, { method: 'PATCH', body: payload });
           mask.remove();
           toast('保存成功', 'success');
           renderView();
@@ -762,22 +794,44 @@ async function renderTeamDetail(main) {
       });
     }));
     main.querySelectorAll('[data-remove-ta]').forEach((btn) => btn.addEventListener('click', async () => {
-      if (!window.confirm('确认将该主播移出该团？历史数据会保留。')) return;
+      if (!window.confirm('确认将该主播移出该团？状态将标记为解约，历史数据会保留。')) return;
       try {
         await api(`/api/admin/teams/${teamId}/anchor/${btn.dataset.removeTa}`, { method: 'PATCH', body: {
-          is_active: false, left_at: new Date().toISOString().slice(0, 10),
+          status: 'terminated', left_at: new Date().toISOString().slice(0, 10),
         }});
         toast('已移出', 'success');
         renderView();
       } catch (err) { toast(err.message, 'error'); }
     }));
-          await api(`/api/admin/teams/${teamId}`, { method: 'PATCH', body: {
-            name: mask.querySelector('#team-name').value.trim(),
-            live_room: mask.querySelector('#team-live-room').value.trim() || null,
-            shift: mask.querySelector('#team-shift').value || null,
-            owner_operator_id: ownerId,
-            active: mask.querySelector('#team-active').value === 'true',
-          }});  }
+    main.querySelectorAll('[data-transfer-ta]').forEach((btn) => btn.addEventListener('click', async () => {
+      const anchor = team.anchors.find((a) => a.anchor_id === btn.dataset.transferTa);
+      if (!anchor) return;
+      let allTeams = [];
+      try { allTeams = await api('/api/admin/teams'); } catch (err) { toast(err.message, 'error'); return; }
+      const candidates = allTeams.filter((t) => t.team_id !== teamId && t.active !== false);
+      if (!candidates.length) { toast('没有可更换的目标团', 'error'); return; }
+      const mask = modal(`<h3>换团：${esc(anchor.stage_name)}</h3>
+        <form id="ta-transfer-form">
+          <div class="alert alert-info">确认后本团该主播状态标记为“换团（目标团）”，离团日期更新为今天；目标团将新增该主播，状态为在团。</div>
+          ${formField('目标团', `<select id="ta-transfer-team">${options(candidates.map((t) => ({ value: t.team_id, label: t.name })), '', '请选择目标团')}</select>`, true)}
+          <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">确认换团</button></div>
+        </form>`, true);
+      closeOn(mask, '[data-close]');
+      mask.querySelector('#ta-transfer-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const toTeamId = mask.querySelector('#ta-transfer-team').value;
+        if (!toTeamId) { toast('请选择目标团', 'error'); return; }
+        try {
+          await api(`/api/admin/teams/${teamId}/anchor/${anchor.anchor_id}/transfer`, {
+            method: 'POST', body: { to_team_id: toTeamId },
+          });
+          mask.remove();
+          toast('换团成功', 'success');
+          renderView();
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    }));
+  }
 }
 
 // ---------------------------------------------------------------- anchors

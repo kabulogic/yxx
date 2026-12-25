@@ -1132,6 +1132,12 @@ def update_team(
 def team_detail(session: Session, tenant_key: str, team_id: str) -> dict[str, Any]:
     team = _team_or_404(session, tenant_key, team_id)
     names = _tenants_user_names(session, tenant_key)
+    team_names = {
+        item.team_id: item.name
+        for item in session.scalars(
+            select(PiTeamModel).where(PiTeamModel.tenant_key == tenant_key)
+        ).all()
+    }
     rows = session.execute(
         select(TeamAnchorModel, AnchorModel)
         .join(
@@ -1156,6 +1162,9 @@ def team_detail(session: Session, tenant_key: str, team_id: str) -> dict[str, An
             "joined_at": link.joined_at.isoformat() if link.joined_at else None,
             "left_at": link.left_at.isoformat() if link.left_at else None,
             "is_active": link.is_active,
+            "team_status": link.status,
+            "transfer_team_id": link.transfer_team_id,
+            "transfer_team_name": team_names.get(link.transfer_team_id or ""),
         }
         for link, anchor in rows
     ]
@@ -1199,6 +1208,11 @@ def list_anchors(
                 "joined_at": link.joined_at.isoformat() if link.joined_at else None,
                 "left_at": link.left_at.isoformat() if link.left_at else None,
                 "is_active": link.is_active,
+                "team_status": link.status,
+                "transfer_team_name": (
+                    team_by_id[link.transfer_team_id].name
+                    if link.transfer_team_id in team_by_id else None
+                ),
             }
             for link in anchor_links
         ]
@@ -1305,6 +1319,7 @@ def add_team_anchor(
     if payload.first_live_date and payload.first_live_date > joined:
         _fail(400, "首播日期不能晚于加入日期")
     link = session.get(TeamAnchorModel, (tenant_key, team_id, payload.anchor_id))
+    new_status = "active" if payload.is_active else "terminated"
     if link is None:
         link = TeamAnchorModel(
             tenant_key=tenant_key,
@@ -1313,12 +1328,18 @@ def add_team_anchor(
             first_live_date=payload.first_live_date,
             joined_at=joined,
             is_active=payload.is_active,
+            status=new_status,
+            left_at=None if payload.is_active else date.today(),
         )
         session.add(link)
     else:
+        if link.status == "transferred" and payload.is_active:
+            link.transfer_team_id = None
         link.first_live_date = payload.first_live_date
         link.joined_at = joined
         link.is_active = payload.is_active
+        link.status = new_status
+        link.left_at = None if payload.is_active else (link.left_at or date.today())
     record_audit(
         session,
         tenant_key=tenant_key,
@@ -1355,10 +1376,32 @@ def update_team_anchor(
         link.first_live_date = payload.first_live_date
     if "joined_at" in fields_set and payload.joined_at is not None:
         link.joined_at = payload.joined_at
-    if "left_at" in fields_set:
-        link.left_at = payload.left_at
+    status_changed = False
+    if "status" in fields_set and payload.status is not None:
+        if payload.status not in {"active", "suspended", "terminated"}:
+            _fail(400, "在团状态只能设置为 在团、停播 或 解约")
+        if link.status == "transferred" and payload.status != "transferred":
+            _fail(400, "已换团的主播关系不能直接修改状态")
+        status_changed = payload.status != link.status
+        link.status = payload.status
     if "is_active" in fields_set and payload.is_active is not None:
-        link.is_active = payload.is_active
+        if link.status == "transferred":
+            _fail(400, "已换团的主播关系不能直接修改状态")
+        if payload.is_active:
+            status_changed = status_changed or link.status != "active"
+            link.status = "active"
+        elif link.status == "active":
+            link.status = "terminated"
+            status_changed = True
+    if status_changed:
+        link.is_active = link.status == "active"
+        if link.status == "active":
+            link.left_at = None
+            link.transfer_team_id = None
+        elif link.left_at is None:
+            link.left_at = date.today()
+    if "left_at" in fields_set and payload.left_at is not None and link.status != "active":
+        link.left_at = payload.left_at
     record_audit(
         session,
         tenant_key=tenant_key,
@@ -1368,7 +1411,75 @@ def update_team_anchor(
         team_id=team_id,
         resource_type="team_anchor",
         resource_id=anchor_id,
-        detail={"active": link.is_active, "left_at": str(link.left_at)},
+        detail={
+            "active": link.is_active, "status": link.status, "left_at": str(link.left_at),
+        },
+    )
+    session.commit()
+    return team_detail(session, tenant_key, team_id)
+
+
+def transfer_team_anchor(
+    session: Session,
+    tenant_key: str,
+    team_id: str,
+    anchor_id: str,
+    to_team_id: str,
+    actor: UserModel,
+) -> dict[str, Any]:
+    if actor.role not in ADMIN_ROLES or actor.status != "active":
+        _fail(403, "仅总监和运营主管可以换团")
+    _team_or_404(session, tenant_key, team_id)
+    _anchor_or_404(session, tenant_key, anchor_id)
+    link = session.get(TeamAnchorModel, (tenant_key, team_id, anchor_id))
+    if link is None:
+        _fail(404, "该主播不在团内")
+    if not link.is_active or link.status != "active":
+        _fail(400, "只有状态为“在团”的主播可以换团")
+    if to_team_id == team_id:
+        _fail(400, "目标团不能是当前团")
+    target = _team_or_404(session, tenant_key, to_team_id)
+    if not target.active:
+        _fail(400, "目标团已停用")
+    if actor.role == "supervisor" and to_team_id not in accessible_team_ids(session, actor):
+        _fail(403, "运营主管只能将主播更换到自己管辖的团")
+    existing = session.get(TeamAnchorModel, (tenant_key, to_team_id, anchor_id))
+    if existing is not None and existing.is_active:
+        _fail(400, "该主播已在目标团")
+    today = date.today()
+    link.status = "transferred"
+    link.transfer_team_id = to_team_id
+    link.is_active = False
+    link.left_at = today
+    if existing is None:
+        session.add(TeamAnchorModel(
+            tenant_key=tenant_key,
+            team_id=to_team_id,
+            anchor_id=anchor_id,
+            first_live_date=None,
+            joined_at=today,
+            is_active=True,
+            status="active",
+        ))
+    else:
+        existing.status = "active"
+        existing.is_active = True
+        existing.left_at = None
+        existing.transfer_team_id = None
+        existing.joined_at = today
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor=actor,
+        dataset="anchors",
+        team_id=team_id,
+        resource_type="team_anchor",
+        resource_id=anchor_id,
+        detail={
+            "action": "transfer", "from_team_id": team_id, "to_team_id": to_team_id,
+            "transfer_date": today.isoformat(),
+        },
     )
     session.commit()
     return team_detail(session, tenant_key, team_id)

@@ -95,6 +95,11 @@ class TeamAnchorUpdateRequest(StrictModel):
     joined_at: date | None = None
     left_at: date | None = None
     is_active: bool | None = None
+    status: str | None = Field(default=None, max_length=16)
+
+
+class TeamAnchorTransferRequest(StrictModel):
+    to_team_id: str = Field(min_length=1, max_length=64)
 
 
 class GrantCreateRequest(StrictModel):
