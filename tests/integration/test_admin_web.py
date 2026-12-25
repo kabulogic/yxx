@@ -1262,3 +1262,62 @@ async def test_team_anchor_status_and_transfer_scope(tmp_path) -> None:
         target = await director.get(f"/api/admin/teams/{team_c_id}")
         assert target.status_code == 200
         assert target.json()["anchors"][0]["team_status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_operator_cookie_cannot_access_admin(tmp_path) -> None:
+    from feishu_ops.admin.security import (
+        COOKIE_NAME,
+        create_session_token,
+        new_csrf_token,
+        session_secret,
+    )
+
+    factory = session_factory(tmp_path / "operator-cookie.db")
+    app_settings = settings()
+    app = create_app(app_settings, admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        csrf = await login_platform(client)
+        created = await client.post(
+            "/api/platform/tenants",
+            headers=auth_headers(csrf),
+            json={"name": "登录控制公司", "tenant_key": "tenant-login", "director_name": "登录总监"},
+        )
+        assert created.status_code == 200
+        director_id = created.json()["director"]["user_id"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as director:
+        csrf = await login_user(director, "tenant-login", director_id)
+        operator = (
+            await director.post(
+                "/api/admin/users",
+                headers=auth_headers(csrf),
+                json={"name": "不能登录的运营"},
+            )
+        ).json()
+
+    token, _ = create_session_token(
+        kind="user",
+        tenant_key="tenant-login",
+        user_id=operator["user_id"],
+        role="operator",
+        csrf=new_csrf_token(),
+        secret=session_secret(app_settings),
+    )
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://test", cookies={COOKIE_NAME: token},
+    ) as operator_client:
+        me = await operator_client.get("/api/auth/me")
+        assert me.status_code == 403
+        assert "运营总监和运营主管" in me.json()["detail"]
+        teams = await operator_client.get("/api/admin/teams")
+        assert teams.status_code == 403
+        notify = await operator_client.get("/api/admin/notification-settings")
+        assert notify.status_code == 403
+        dev = await operator_client.post(
+            "/api/auth/dev-login",
+            json={"tenant_key": "tenant-login", "user_id": operator["user_id"]},
+        )
+        assert dev.status_code == 403

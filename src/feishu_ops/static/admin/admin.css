@@ -434,3 +434,14 @@ code { background: #f5f6f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
 .filter-option input[type=checkbox] { width: 15px; height: 15px; margin: 0; }
 .filter-empty { padding: 10px 4px; color: var(--muted); font-size: 12px; text-align: center; }
 .filter-popover-foot { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #eef4f8; padding-top: 8px; margin-top: 6px; }
+
+.login-role-hint {
+  margin: 0 0 16px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #eef9fd;
+  color: #0b6fa4;
+  font-size: 12px;
+  text-align: center;
+  line-height: 1.6;
+}

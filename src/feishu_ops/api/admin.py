@@ -78,7 +78,7 @@ def create_admin_router(
         if user is None or user.status != "active":
             raise HTTPException(status_code=401, detail="账号已失效")
         if user.role not in service.ADMIN_ROLES:
-            raise HTTPException(status_code=403, detail="后台仅对总监和运营主管开放")
+            raise HTTPException(status_code=403, detail="后台仅对运营总监和运营主管开放")
         return user
 
     def platform_principal(principal: Principal = Depends(current_principal)) -> Principal:
@@ -97,7 +97,7 @@ def create_admin_router(
 
     def require_admin_role(user: UserModel) -> None:
         if user.role not in service.ADMIN_ROLES:
-            raise HTTPException(status_code=403, detail="后台仅对总监和运营主管开放")
+            raise HTTPException(status_code=403, detail="后台仅对运营总监和运营主管开放")
 
     def require_team_access(session: Session, user: UserModel, team_id: str) -> None:
         if user.role == "director":
@@ -204,7 +204,7 @@ def create_admin_router(
         if user is None or user.status != "active":
             raise HTTPException(status_code=401, detail="账号已失效")
         if user.role not in service.ADMIN_ROLES:
-            raise HTTPException(status_code=403, detail="后台仅对总监和运营主管开放")
+            raise HTTPException(status_code=403, detail="后台仅对运营总监和运营主管开放")
         tenant = session.get(TenantModel, user.tenant_key)
         data = user_payload(user)
         data["csrf_token"] = principal.csrf
@@ -338,7 +338,7 @@ def create_admin_router(
         if user is None or user.status != "active":
             raise HTTPException(status_code=401, detail="用户不存在或已停用")
         if user.role not in service.ADMIN_ROLES:
-            raise HTTPException(status_code=403, detail="后台仅对总监和运营主管开放")
+            raise HTTPException(status_code=403, detail="后台仅对运营总监和运营主管开放")
         token, principal = make_user_token(user)
         set_cookie(response, token)
         data = user_payload(user)

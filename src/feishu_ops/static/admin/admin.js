@@ -98,7 +98,7 @@ async function renderLogin() {
   let notice = '';
   if (params.get('error')) {
     const errorText = params.get('error') === 'admin_only'
-      ? '后台仅对总监和运营主管开放，运营账号请使用飞书机器人。'
+      ? '后台仅对运营总监和运营主管开放，运营账号请使用飞书机器人。'
       : params.get('error');
     notice = `<div class="alert alert-error">${params.get('error') === 'admin_only' ? esc(errorText) : `登录或绑定失败：${esc(errorText)}`}</div>`;
   }
@@ -110,6 +110,7 @@ async function renderLogin() {
         <img class="login-logo" src="/admin/static/logo-vertical.png" alt="Baby Show Media 宝宝秀传媒" />
         <h1>运营管理后台</h1>
         <div class="sub">宝宝秀传媒 · 团队与运营数据管理</div>
+        <div class="login-role-hint">仅支持运营总监和运营主管登录；运营账号请使用飞书机器人。</div>
         ${notice}
         ${cfg.feishu_oauth ? `<a class="btn btn-primary" style="display:block;text-align:center;padding:10px" href="/api/auth/feishu/authorize">飞书授权登录</a>
           <div class="hint" style="margin-top:8px;color:#646a73;font-size:12px">${cfg.auto_provision
