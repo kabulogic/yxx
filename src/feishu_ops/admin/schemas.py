@@ -51,7 +51,6 @@ class TeamCreateRequest(StrictModel):
     owner_operator_id: str = Field(min_length=1, max_length=64)
     aliases: list[str] = Field(default_factory=list)
     guarantee_sound_waves: int | None = None
-    reminder_chat_id: str | None = Field(default=None, max_length=128)
     active: bool = True
 
 
@@ -62,7 +61,6 @@ class TeamUpdateRequest(StrictModel):
     owner_operator_id: str | None = Field(default=None, min_length=1, max_length=64)
     aliases: list[str] | None = None
     guarantee_sound_waves: int | None = None
-    reminder_chat_id: str | None = Field(default=None, max_length=128)
     active: bool | None = None
 
 
@@ -124,10 +122,6 @@ class AnchorMappingNewRequest(StrictModel):
     anchor_raw_name: str = Field(min_length=1, max_length=128)
     stage_name: str = Field(min_length=1, max_length=128)
     real_name: str | None = Field(default=None, max_length=128)
-
-
-class BindChatRequest(StrictModel):
-    chat_id: str = Field(min_length=1, max_length=128)
 
 
 class SensitivePermissionsRequest(StrictModel):

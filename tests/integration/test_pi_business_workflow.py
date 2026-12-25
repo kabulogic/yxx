@@ -297,3 +297,53 @@ def test_rejects_unsafe_archive_members():
         package.writestr("../image.png", b"image")
     with pytest.raises(ArchiveError, match="无效路径"):
         read_attachment_archive(archive.getvalue())
+
+
+async def test_missing_submissions_go_to_management_chat() -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions() as session:
+        session.add(PiTeamModel(tenant_key="tenant-1", team_id="t1", name="星光团"))
+        session.commit()
+    feishu = FakeFeishu()
+    assert await send_missing_submissions(
+        sessions, feishu, DAY, management_chat_id="oc-big-group",
+    ) == 1
+    assert feishu.messages[-1][:2] == ("chat_id", "oc-big-group")
+    assert "09:00 运营缺报" in json.dumps(feishu.messages[-1][2], ensure_ascii=False)
+    assert "星光团" in json.dumps(feishu.messages[-1][2], ensure_ascii=False)
+    assert await send_missing_submissions(
+        sessions, feishu, DAY, management_chat_id="oc-big-group",
+    ) == 0
+
+
+async def test_celebration_image_goes_to_management_chat(tmp_path) -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions() as session:
+        session.add(PiTeamModel(tenant_key="tenant-1", team_id="t1", name="星光团"))
+        session.commit()
+        permissions = OperatorPermissionRepository(session)
+        permissions.grant("tenant-1", "ou-owner", "operator", "artifact", ["analyze"], ["t1"])
+        permissions.grant(
+            "tenant-1", "ou-owner", "operator", "performance",
+            ["write", "read", "send"], ["t1"],
+        )
+        selection = event(1, {"text": "当前团队：星光团"})
+        selected = select_team(
+            session, build_agent_request(selection, "team-selection"), event_order(selection),
+        )
+        assert selected and selected.team_name == "星光团"
+        session.commit()
+    feishu, pi = FakeFeishu(), FakePi()
+    service = AgentAttachmentService(
+        sessions, feishu, pi, tmp_path, management_chat_id="oc-big-group",
+    )
+    content = ("日期,当日音浪\n" + "2026-12-18,1\n" * 30 + f"{DAY},300001\n").encode()
+    feishu.blobs["p.csv"] = content
+    pi.recognitions["p.csv"] = {"artifact_type": "performance_csv"}
+    await service.handle(event(10, {"file_key": "p.csv", "file_name": "p.csv"}, "file"))
+    assert len(feishu.images) == 1
+    assert feishu.messages[-1][:2] == ("chat_id", "oc-big-group")

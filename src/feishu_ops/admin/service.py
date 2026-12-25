@@ -973,26 +973,6 @@ def _validate_team_name_and_aliases(
     return cleaned
 
 
-def _validate_chat(
-    session: Session,
-    tenant_key: str,
-    chat_id: str | None,
-    *,
-    exclude_team_id: str | None = None,
-) -> None:
-    if not chat_id:
-        return
-    existing = session.scalars(
-        select(PiTeamModel).where(
-            PiTeamModel.tenant_key == tenant_key,
-            PiTeamModel.reminder_chat_id == chat_id,
-        )
-    ).all()
-    for other in existing:
-        if other.team_id != exclude_team_id:
-            _fail(409, f"该飞书群已绑定团队「{other.name}」")
-
-
 def _team_anchor_counts(session: Session, tenant_key: str) -> dict[str, int]:
     rows = session.execute(
         select(TeamAnchorModel.team_id, TeamAnchorModel.anchor_id).where(
@@ -1050,7 +1030,6 @@ def create_team(
         _fail(403, "仅总监和运营主管可以新建团队")
     if payload.guarantee_sound_waves is not None and payload.guarantee_sound_waves < 0:
         _fail(400, "保底音浪不能为负数")
-    _validate_chat(session, tenant_key, payload.reminder_chat_id)
     team = PiTeamModel(
         tenant_key=tenant_key,
         team_id=new_id("team"),
@@ -1060,7 +1039,7 @@ def create_team(
         active=bool(payload.active),
         guarantee_sound_waves=payload.guarantee_sound_waves,
         reminder_operator_id=None,
-        reminder_chat_id=payload.reminder_chat_id,
+        reminder_chat_id=None,
         owner_operator_id=payload.owner_operator_id,
         aliases=aliases,
     )
@@ -1124,12 +1103,6 @@ def update_team(
             _fail(400, "保底音浪不能为负数")
         before["guarantee_sound_waves"] = team.guarantee_sound_waves
         team.guarantee_sound_waves = payload.guarantee_sound_waves
-    if "reminder_chat_id" in fields_set:
-        _validate_chat(
-            session, tenant_key, payload.reminder_chat_id, exclude_team_id=team.team_id,
-        )
-        before["reminder_chat_id"] = team.reminder_chat_id
-        team.reminder_chat_id = payload.reminder_chat_id
     if "active" in fields_set and payload.active is not None:
         before["active"] = team.active
         team.active = payload.active
@@ -1191,57 +1164,6 @@ def team_detail(session: Session, tenant_key: str, team_id: str) -> dict[str, An
     )
     data["anchors"] = anchors
     return data
-
-
-def bind_chat(
-    session: Session, tenant_key: str, team_id: str, chat_id: str, actor: UserModel
-) -> dict[str, Any]:
-    team = _team_or_404(session, tenant_key, team_id)
-    _validate_chat(session, tenant_key, chat_id, exclude_team_id=team.team_id)
-    before = team.reminder_chat_id
-    team.reminder_chat_id = chat_id
-    record_audit(
-        session,
-        tenant_key=tenant_key,
-        action="manage",
-        actor=actor,
-        dataset="config",
-        team_id=team.team_id,
-        resource_type="team",
-        resource_id=team.team_id,
-        detail={"reminder_chat_id": {"before": before, "after": chat_id}},
-    )
-    session.commit()
-    names = _tenants_user_names(session, tenant_key)
-    counts = _team_anchor_counts(session, tenant_key)
-    return _team_to_dict(
-        team, owner_name=names.get(team.owner_operator_id or ""),
-        anchor_count=counts.get(team.team_id, 0),
-    )
-
-
-def unbind_chat(session: Session, tenant_key: str, team_id: str, actor: UserModel) -> dict[str, Any]:
-    team = _team_or_404(session, tenant_key, team_id)
-    before = team.reminder_chat_id
-    team.reminder_chat_id = None
-    record_audit(
-        session,
-        tenant_key=tenant_key,
-        action="manage",
-        actor=actor,
-        dataset="config",
-        team_id=team.team_id,
-        resource_type="team",
-        resource_id=team.team_id,
-        detail={"reminder_chat_id": {"before": before, "after": None}},
-    )
-    session.commit()
-    names = _tenants_user_names(session, tenant_key)
-    counts = _team_anchor_counts(session, tenant_key)
-    return _team_to_dict(
-        team, owner_name=names.get(team.owner_operator_id or ""),
-        anchor_count=counts.get(team.team_id, 0),
-    )
 
 
 def list_anchors(

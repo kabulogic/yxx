@@ -566,7 +566,7 @@ async function renderUsers(main) {
 }
 
 // ---------------------------------------------------------------- teams
-function teamFormHtml(team, users, chats = [], chatError = '') {
+function teamFormHtml(team, users) {
   const isSupervisorViewer = state.me.role === 'supervisor';
   const operators = isSupervisorViewer
     ? users.filter((u) => u.status === 'active' && (
@@ -574,22 +574,12 @@ function teamFormHtml(team, users, chats = [], chatError = '') {
     ))
     : users.filter((u) => u.status === 'active' && (u.role === 'operator' || u.role === 'supervisor'));
   const noOperators = operators.length === 0;
-  const currentChat = team ? team.reminder_chat_id || '' : '';
-  const chatOptions = chats.map((c) => ({ value: c.chat_id, label: `${c.name}（${c.chat_id}）` }));
-  if (currentChat && !chatOptions.some((c) => c.value === currentChat)) {
-    chatOptions.unshift({ value: currentChat, label: `当前：${currentChat}` });
-  }
-  const chatField = chats.length
-    ? formField('推送群', `<select id="team-chat">${options(chatOptions, currentChat, '不绑定')}</select>`, false, '来自机器人所在的飞书群')
-    : formField('推送群 chat_id', `<input id="team-chat" type="text" value="${esc(currentChat)}" placeholder="可稍后在团队详情用群列表绑定" />`, false, chatError ? '读取群列表失败，可手工填写 chat_id' : '机器人还没有加入任何群，可手动填写或稍后绑定');
   return `
     ${noOperators ? '<div class="alert alert-warn">还没有可选的运营负责人。请先到【用户管理】新增运营（录入姓名），再回来编辑团队选择负责人。</div>' : ''}
-    ${chatError ? `<div class="alert alert-warn">读取飞书群列表失败：${esc(chatError)}</div>` : ''}
     ${formField('团名', `<input id="team-name" type="text" value="${esc(team ? team.name : '')}" />`, true)}
     ${formField('直播间', `<input id="team-live-room" type="text" value="${esc(team && team.live_room ? team.live_room : '')}" placeholder="直播间名称或房间号" />`)}
     ${formField('班次', `<select id="team-shift">${options([{ value: '白班', label: '白班' }, { value: '晚班', label: '晚班' }], team ? (team.shift || '') : '', '请选择班次')}</select>`)}
     ${formField('带团运营', `<select id="team-owner"${noOperators ? ' disabled' : ''}>${options(operators.map((u) => ({ value: u.user_id, label: `${u.name}（${roleLabel(u.role)}）` })), team ? team.owner_operator_id : '', '请选择带团运营')}</select>`, true, noOperators ? '需要先创建运营人员' : '一个团只能有一个带团运营（运营或运营主管）')}
-    ${chatField}
     ${formField('状态', `<select id="team-active"><option value="true"${!team || team.active ? ' selected' : ''}>启用</option><option value="false"${team && !team.active ? ' selected' : ''}>停用</option></select>`)}
   `;
 }
@@ -606,13 +596,12 @@ async function renderTeams(main) {
     <div class="page-head"><div><div class="breadcrumb">首页 / 团队管理</div><h2>团队管理</h2></div>
       ${canCreate ? '<button class="btn btn-primary" id="create-team-btn">+ 新增团队</button>' : ''}</div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>团名</th><th>直播间</th><th>班次</th><th>带团运营</th><th>飞书群</th><th>主播数</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>团名</th><th>直播间</th><th>班次</th><th>带团运营</th><th>主播数</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>${teams.map((t) => `<tr>
         <td>${esc(t.name)}</td>
         <td>${esc(t.live_room || '—')}</td>
         <td>${esc(t.shift || '—')}</td>
         <td>${esc(t.owner_operator_name || '未分配')}</td>
-        <td>${t.reminder_chat_id ? `<span class="mono">${esc(t.reminder_chat_id)}</span>` : '<span class="muted">未绑定</span>'}</td>
         <td>${t.anchor_count == null ? '—' : t.anchor_count}</td>
         <td><span class="tag ${t.active ? 'tag-green' : 'tag-orange'}">${t.active ? '启用' : '停用'}</span></td>
         <td><div class="actions"><button class="btn-link" data-team-detail="${esc(t.team_id)}">详情</button>${canEdit ? `<button class="btn-link" data-team-edit="${esc(t.team_id)}">编辑</button>` : ''}</div></td>
@@ -620,12 +609,9 @@ async function renderTeams(main) {
       ${teams.length ? '' : '<div class="empty">还没有团队</div>'}</div>`;
 
   const openTeamForm = async (team) => {
-    let chats = [];
-    let chatError = '';
-    try { chats = await api('/api/admin/feishu/chats'); } catch (err) { chatError = err.message; }
     const mask = modal(`<div class="drawer-head"><h3>${team ? '编辑团队' : '新增团队'}</h3><button class="close-btn" data-close>×</button></div>
       <form id="team-form" style="display:flex;flex-direction:column;height:100%">
-        <div class="drawer-body">${teamFormHtml(team, users, chats, chatError)}</div>
+        <div class="drawer-body">${teamFormHtml(team, users)}</div>
         <div class="drawer-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
       </form>`);
     closeOn(mask, '[data-close]');
@@ -638,7 +624,6 @@ async function renderTeams(main) {
         live_room: mask.querySelector('#team-live-room').value.trim() || null,
         shift: mask.querySelector('#team-shift').value || null,
         owner_operator_id: ownerId,
-        reminder_chat_id: mask.querySelector('#team-chat').value.trim() || null,
         active: mask.querySelector('#team-active').value === 'true',
       };
       try {
@@ -671,7 +656,7 @@ async function renderTeamDetail(main) {
   main.innerHTML = `
     <div class="page-head">
       <div><div class="breadcrumb"><button class="btn-link" id="back-teams">团队管理</button> / ${esc(team.name)}</div><h2>${esc(team.name)}</h2></div>
-      <div class="actions">${canEdit ? `<button class="btn" id="edit-team-btn">编辑团队</button><button class="btn" id="bind-chat-btn">绑定飞书群</button>` : ''}</div>
+      <div class="actions">${canEdit ? '<button class="btn" id="edit-team-btn">编辑团队</button>' : ''}</div>
     </div>
     <div class="card">
       <div class="stat-grid" style="margin-bottom:0">
@@ -699,12 +684,9 @@ async function renderTeamDetail(main) {
   if (canEdit) {
     document.getElementById('edit-team-btn').addEventListener('click', async () => {
       const users = await api('/api/admin/users');
-      let chats = [];
-      let chatError = '';
-      try { chats = await api('/api/admin/feishu/chats'); } catch (err) { chatError = err.message; }
       const mask = modal(`<div class="drawer-head"><h3>编辑团队</h3><button class="close-btn" data-close>×</button></div>
         <form id="team-form" style="display:flex;flex-direction:column;height:100%">
-          <div class="drawer-body">${teamFormHtml(team, users, chats, chatError)}</div>
+          <div class="drawer-body">${teamFormHtml(team, users)}</div>
           <div class="drawer-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
         </form>`);
       closeOn(mask, '[data-close]');
@@ -718,7 +700,6 @@ async function renderTeamDetail(main) {
             live_room: mask.querySelector('#team-live-room').value.trim() || null,
             shift: mask.querySelector('#team-shift').value || null,
             owner_operator_id: ownerId,
-            reminder_chat_id: mask.querySelector('#team-chat').value.trim() || null,
             active: mask.querySelector('#team-active').value === 'true',
           }});
           mask.remove();
@@ -788,31 +769,13 @@ async function renderTeamDetail(main) {
         renderView();
       } catch (err) { toast(err.message, 'error'); }
     }));
-    document.getElementById('bind-chat-btn').addEventListener('click', async () => {
-      let chats = [];
-      let chatError = '';
-      try { chats = await api('/api/admin/feishu/chats'); } catch (err) { chatError = err.message; }
-      const mask = modal(`<h3>绑定飞书群到 ${esc(team.name)}</h3>
-        ${chatError ? `<div class="alert alert-warn">${esc(chatError)}<br/>可手工填写 chat_id。</div>` : ''}
-        <form id="chat-form">
-          ${chats.length ? formField('选择机器人所在的群', `<select id="chat-select">${options(chats.map((c) => ({ value: c.chat_id, label: `${c.name}（${c.chat_id}）` })), team.reminder_chat_id)}</select>`) : ''}
-          ${formField('chat_id', `<input id="chat-id" type="text" value="${esc(team.reminder_chat_id || '')}" placeholder="oc_xxx" />`, !chats.length)}
-          <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">绑定</button></div>
-        </form>`, true);
-      closeOn(mask, '[data-close]');
-      mask.querySelector('#chat-form').addEventListener('submit', async (event) => {
-        event.preventDefault();
-        const select = mask.querySelector('#chat-select');
-        const chatId = select && select.value ? select.value : mask.querySelector('#chat-id').value.trim();
-        try {
-          await api(`/api/admin/teams/${teamId}/bind-chat`, { method: 'POST', body: { chat_id: chatId } });
-          mask.remove();
-          toast('已绑定', 'success');
-          renderView();
-        } catch (err) { toast(err.message, 'error'); }
-      });
-    });
-  }
+          await api(`/api/admin/teams/${teamId}`, { method: 'PATCH', body: {
+            name: mask.querySelector('#team-name').value.trim(),
+            live_room: mask.querySelector('#team-live-room').value.trim() || null,
+            shift: mask.querySelector('#team-shift').value || null,
+            owner_operator_id: ownerId,
+            active: mask.querySelector('#team-active').value === 'true',
+          }});  }
 }
 
 // ---------------------------------------------------------------- anchors

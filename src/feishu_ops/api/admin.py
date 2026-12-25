@@ -19,7 +19,6 @@ from feishu_ops.admin.schemas import (
     AnchorMappingConfirmRequest,
     AnchorMappingNewRequest,
     AnchorUpdateRequest,
-    BindChatRequest,
     DevLoginRequest,
     DirectorCreateRequest,
     GrantCreateRequest,
@@ -558,25 +557,6 @@ def create_admin_router(
             fields_set=set(payload.model_fields_set),
             actor=user,
         )
-
-    @admin_router.post("/teams/{team_id}/bind-chat")
-    def admin_bind_chat(
-        team_id: str,
-        payload: BindChatRequest,
-        session: Session = Depends(db_session),
-        user: UserModel = Depends(current_user),
-    ) -> dict[str, Any]:
-        require_team_access(session, user, team_id)
-        return service.bind_chat(session, user.tenant_key, team_id, payload.chat_id, user)
-
-    @admin_router.delete("/teams/{team_id}/bind-chat")
-    def admin_unbind_chat(
-        team_id: str,
-        session: Session = Depends(db_session),
-        user: UserModel = Depends(current_user),
-    ) -> dict[str, Any]:
-        require_team_access(session, user, team_id)
-        return service.unbind_chat(session, user.tenant_key, team_id, user)
 
     # ---------------------------------------------------------------- anchors
     @admin_router.get("/anchors/import-template")

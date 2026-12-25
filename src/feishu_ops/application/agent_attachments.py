@@ -82,11 +82,13 @@ class AgentAttachmentService:
         feishu: FeishuClient,
         pi: PiAgentClient,
         storage_root: str | Path,
+        management_chat_id: str | None = None,
     ) -> None:
         self.sessions = session_factory
         self.feishu = feishu
         self.pi = pi
         self.storage_root = storage_root
+        self.management_chat_id = management_chat_id
 
     async def handle(self, event: EventEnvelope) -> None:
         sender = CardSender(self.feishu)
@@ -726,16 +728,21 @@ class AgentAttachmentService:
                     continue
                 reply_type = "interactive"
                 day = row.business_date.isoformat()
+                target_type = "open_id"
+                target = recipient
                 if row.kind == "celebration":
                     image_key = await self.feishu.upload_image(celebration_png(day, row.payload["waves"]))
                     content = {"image_key": image_key}
                     reply_type = "image"
+                    if self.management_chat_id:
+                        target_type = "chat_id"
+                        target = self.management_chat_id
                 else:
                     metrics = row.payload["result"]
                     actions = await self._skill_actions(request, row.kind, metrics)
                     content = business_card(row.kind, row.payload["team"], day, metrics, actions)
                 row.message_id = await self.feishu.send_message(
-                    "open_id", recipient, content, msg_type=reply_type, idempotency_key=key,
+                    target_type, target, content, msg_type=reply_type, idempotency_key=key,
                 )
                 session.commit()
 

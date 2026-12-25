@@ -37,10 +37,11 @@ Pi 的接入和业务 Skill 从 `pi-runtime/resources/skills/` 加载。团队�
 | `pi_teams` | 配置 `tenant_key`、稳定的 `team_id`、飞书选队时输入的 `name`、`active=true`。可填写当月同口径的 `guarantee_sound_waves`。 |
 | `operator_permissions` | 按租户、人员和 `team_scope` 授予 `artifact/analyze`。 |
 | `operator_permissions` | 为需要归档和接收分析的运营人员分别配置 `performance`、`sessions`、`screenshots` 的 `write`、`read`、`send`。 |
-| `pi_teams` | 缺报收件人使用 `reminder_operator_id`。如需转发到经确认的同租户管理群，同时填写 `reminder_chat_id`。 |
-| `operator_permissions` | 缺报收件人需要目标团队的 `submission/send` 权限。 |
+| `operator_permissions` | 未配置管理大群时，缺报私聊收件人需要目标团队的 `submission/send` 权限。 |
 
-配置完成后，运营人员向机器人发送 `当前团队：团队名`。收到确认后可上传表格或截图。团队选择随人员和会话保存。截图请先上传带开播时间的单场流量明细，收到确认后在同一会话上传同场粉丝列表。完整业务结果私发给发起人。喜报使用飞书消息图片上传权限。
+配置完成后，运营人员向机器人发送 `当前团队：团队名`。收到确认后可上传表格或截图。团队选择随人员和会话保存。截图请先上传带开播时间的单场流量明细，收到确认后在同一会话上传同场粉丝列表。完整业务结果私发给发起人。
+
+群消息只发到环境变量 `FEISHU_MANAGEMENT_CHAT_ID` 配置的运营大群：缺报卡片和业绩喜报（图片）发到该群；团队不再单独绑定飞书群。未配置 `FEISHU_MANAGEMENT_CHAT_ID` 时，缺报回退到团队的 `reminder_operator_id`，喜报回退到上传人私聊。
 
 可将本地素材文件夹压成 ZIP 后作为一个飞书文件发送。Pi 按内容识别包内的表格和图片，同场的多页粉丝截图合并分析。一个包包含多场时，请把每场的流量明细和粉丝截图放在各自的子文件夹。每包最多 60 个文件，ZIP 最大 32 MB，解压后最大 64 MB，单个素材最大 8 MB。直接发飞书文件夹时，机器人会提示改发 ZIP。飞书的文件夹事件只提供名称和 Key，开放接口无法通过该 Key 下载目录内容。
 
@@ -80,7 +81,7 @@ mypy src
 
 ## 定时报告
 
-Celery Beat 按 `TIMEZONE=Asia/Shanghai` 每天早上 09:00 检查各启用团队前一日的业绩表、场次列表和同场三类截图。按团队、日期和缺项去重，通过各团队配置的总监或管理群发送缺报卡片。有明确补报需求时，可向 `feishu_ops.check_pi_missing_submissions` 任务传入 `YYYY-MM-DD` 重查。
+Celery Beat 按 `TIMEZONE=Asia/Shanghai` 每天早上 09:00 检查各启用团队前一日的业绩表、场次列表和同场三类截图。按团队、日期和缺项去重，缺报卡片发到 `FEISHU_MANAGEMENT_CHAT_ID` 运营大群（未配置时回退到 `reminder_operator_id` 私聊）。团队不再单独绑定飞书群，团队管理的列表、详情和表单都不再展示或录入飞书群。有明确补报需求时，可向 `feishu_ops.check_pi_missing_submissions` 任务传入 `YYYY-MM-DD` 重查。
 
 迁移前的素材识别记录可用于查看来源。用于分析和缺报校验的业务数据需通过 Pi 归档并确认团队和业务日期。首轮上线可补传同团队近三天的场次和首次送礼素材。粉丝截图的稳定身份、打赏数值、历史覆盖或列表完整性不足时，卡片会标记返场复送率待确认。
 

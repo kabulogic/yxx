@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 async def send_missing_submissions(
     sessions: Callable[[], Session], feishu: FeishuClient, day: date,
+    *, management_chat_id: str | None = None,
 ) -> int:
     with sessions() as session:
         team_keys = list(session.execute(select(
@@ -36,19 +37,28 @@ async def send_missing_submissions(
                 if team is None or not team.active:
                     continue
                 missing = update_submission(session, team, day, set(GROUP_LABELS))
-                if not missing or not team.reminder_operator_id:
+                if not missing:
                     session.commit()
                     continue
-                recipient = team.reminder_chat_id or team.reminder_operator_id
-                receive_type = "chat_id" if team.reminder_chat_id else "open_id"
                 key = delivery_id("reminder", tenant_key, team_id, day, sorted(missing.items()))
-                context = ToolContext(tenant_key, team.reminder_operator_id, key, team_id)
-                try:
-                    ToolAuthorization.from_session(session).require(context, "submission", "send")
-                except ToolAuthorizationError:
-                    logger.warning("Pi reminder recipient lacks scoped permission")
-                    session.commit()
-                    continue
+                if management_chat_id:
+                    recipient = management_chat_id
+                    receive_type = "chat_id"
+                else:
+                    if not team.reminder_operator_id:
+                        session.commit()
+                        continue
+                    recipient = team.reminder_chat_id or team.reminder_operator_id
+                    receive_type = "chat_id" if team.reminder_chat_id else "open_id"
+                    context = ToolContext(tenant_key, team.reminder_operator_id, key, team_id)
+                    try:
+                        ToolAuthorization.from_session(session).require(
+                            context, "submission", "send",
+                        )
+                    except ToolAuthorizationError:
+                        logger.warning("Pi reminder recipient lacks scoped permission")
+                        session.commit()
+                        continue
                 delivery = session.get(PiDeliveryModel, key)
                 if delivery is not None and delivery.message_id:
                     session.commit()
