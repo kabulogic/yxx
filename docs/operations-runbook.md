@@ -258,3 +258,7 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 - 通知设置页面新增【喜报阈值（音浪）】输入，默认 `300000`，保存到 `notification_settings.celebration_threshold`；只在通知设置中配置，页面保留「通知群 + 喜报阈值 + 保存」。
 - 喜报图片：1080×1920 竖版海报，背景使用 `src/feishu_ops/delivery/assets/celebration_bg.jpg`，顶部圆形奖杯来自 `celebration_trophy.png`，字体为 `celebration_font.ttf`（Droid Sans Fallback）；文案包含「喜报」「热烈祝贺」、团名、日期、单日总音浪、阈值祝贺语。
 - 迁移 `0013_celebration_threshold` 为 `notification_settings` 增加 `celebration_threshold` 字段（默认 300000）。
+
+## 飞书组织切换
+
+从测试组织切换到真实飞书组织的完整操作（新建应用、权限、事件订阅、清理数据、改 `.env`、首次登录与验证）见 `docs/feishu-organization-switch-guide.md`。
