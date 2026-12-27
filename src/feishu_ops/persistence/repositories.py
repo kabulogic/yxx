@@ -27,14 +27,21 @@ class MessageEventRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def claim(self, message_id: str, payload: dict[str, Any]) -> bool:
+    def claim(
+        self, message_id: str, payload: dict[str, Any], *, tenant_key: str | None = None,
+    ) -> bool:
+        conditions = [MessageEventModel.message_id == message_id]
+        if tenant_key:
+            conditions.append(MessageEventModel.tenant_key == tenant_key)
         existing = self.session.scalar(
-            select(MessageEventModel).where(MessageEventModel.message_id == message_id)
+            select(MessageEventModel).where(*conditions)
         )
         if existing is not None:
             return False
 
-        self.session.add(MessageEventModel(message_id=message_id, payload=payload))
+        self.session.add(MessageEventModel(
+            message_id=message_id, tenant_key=tenant_key, payload=payload,
+        ))
         try:
             self.session.commit()
         except IntegrityError:
@@ -541,9 +548,11 @@ class AlertRepository:
         management_chat_id: str | None,
         payload: dict[str, Any],
         message_id: str | None = None,
+        tenant_key: str | None = None,
     ) -> AlertModel:
         model = AlertModel(
             batch_id=batch_id,
+            tenant_key=tenant_key,
             skill_name=skill_name,
             subject_id=subject_id,
             risk_level=risk_level,

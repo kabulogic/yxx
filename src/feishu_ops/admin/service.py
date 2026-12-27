@@ -27,6 +27,8 @@ from feishu_ops.admin.schemas import (
     AnchorMappingConfirmRequest,
     AnchorMappingNewRequest,
     AnchorUpdateRequest,
+    FeishuAppRegisterRequest,
+    FeishuAppUpdateRequest,
     GrantCreateRequest,
     GrantUpdateRequest,
     TeamAnchorCreateRequest,
@@ -37,17 +39,25 @@ from feishu_ops.admin.schemas import (
     UserUpdateRequest,
 )
 from feishu_ops.admin.security import sign_payload
+from feishu_ops.application.notification_settings import global_chat_fallback_allowed
 from feishu_ops.application.pi_business import (
     ARTIFACT_LABELS,
     GROUP_LABELS,
     submission_snapshot,
 )
-from feishu_ops.config import get_settings
+from feishu_ops.config import Settings, get_settings
+from feishu_ops.integrations.feishu.apps import (
+    decrypt_app_secret,
+    encrypt_app_secret,
+    global_app_tenant_key,
+    validate_feishu_app,
+)
 from feishu_ops.persistence.models import (
     AlertModel,
     AnchorModel,
     AnchorPerformanceDailyModel,
     AuditLogModel,
+    FeishuTenantAppModel,
     NotificationSettingModel,
     PerformanceDailySummaryModel,
     PermissionGrantModel,
@@ -427,7 +437,8 @@ def tenant_to_dict(
     }
 
 
-def list_tenants(session: Session) -> list[dict[str, Any]]:
+def list_tenants(session: Session, settings: Settings | None = None) -> list[dict[str, Any]]:
+    settings = settings or get_settings()
     tenants = session.scalars(select(TenantModel).order_by(TenantModel.created_at)).all()
     result = []
     for tenant in tenants:
@@ -435,16 +446,209 @@ def list_tenants(session: Session) -> list[dict[str, Any]]:
             select(UserModel).where(UserModel.tenant_key == tenant.tenant_key)
         ).all()
         director = next((u for u in users if u.role == "director" and u.status == "active"), None)
-        result.append(
-            tenant_to_dict(
-                tenant,
-                user_count=len(users),
-                director_name=director.name if director else None,
-                director_user_id=director.user_id if director else None,
-                director_bound=bool(director and director.feishu_open_id),
-            )
+        item = tenant_to_dict(
+            tenant,
+            user_count=len(users),
+            director_name=director.name if director else None,
+            director_user_id=director.user_id if director else None,
+            director_bound=bool(director and director.feishu_open_id),
         )
+        app_row = session.get(FeishuTenantAppModel, tenant.tenant_key)
+        if app_row is not None:
+            item["feishu_app"] = {
+                "app_id": app_row.app_id, "status": app_row.status, "source": "tenant",
+            }
+        else:
+            owner = global_app_tenant_key(settings)
+            if (
+                settings.feishu_app_id and settings.feishu_app_secret
+                and (not owner or owner == tenant.tenant_key)
+            ):
+                item["feishu_app"] = {
+                    "app_id": settings.feishu_app_id, "status": "active", "source": "global",
+                }
+            else:
+                item["feishu_app"] = None
+        result.append(item)
     return result
+
+
+def register_feishu_app(
+    session: Session,
+    payload: FeishuAppRegisterRequest,
+    settings: Settings,
+    platform_username: str | None = None,
+) -> dict[str, Any]:
+    """Register a company's own Feishu self-built app and create/bind the company."""
+    app_id = payload.app_id.strip()
+    app_secret = payload.app_secret.strip()
+    if not app_id or not app_secret:
+        _fail(400, "请填写 App ID 和 App Secret")
+    try:
+        info = validate_feishu_app(settings, app_id, app_secret)
+    except Exception as exc:  # noqa: BLE001 - external API boundary
+        _fail(400, f"无法验证飞书应用凭据：{exc}")
+    detected_tenant = str(info.get("tenant_key") or "").strip()
+    manual_tenant = (payload.tenant_key or "").strip()
+    if detected_tenant and manual_tenant and detected_tenant != manual_tenant:
+        _fail(400, "填写的 tenant_key 与飞书应用实际所属公司不一致")
+    tenant_key = detected_tenant or manual_tenant
+    if not tenant_key:
+        _fail(
+            400,
+            "无法获取该应用的 tenant_key。请为应用开通 tenant:tenant:readonly 权限，"
+            "或在页面手动填写 tenant_key",
+        )
+    other_app = session.scalars(
+        select(FeishuTenantAppModel).where(
+            FeishuTenantAppModel.app_id == app_id,
+            FeishuTenantAppModel.tenant_key != tenant_key,
+        )
+    ).first()
+    if other_app is not None:
+        _fail(409, "该 App ID 已绑定其他公司")
+    tenant = session.get(TenantModel, tenant_key)
+    created_tenant = False
+    if tenant is None:
+        name = (
+            (payload.name or "").strip()
+            or str(info.get("name") or "").strip()
+            or f"{tenant_key}公司"
+        )
+        tenant = TenantModel(tenant_key=tenant_key, name=name, status="active")
+        session.add(tenant)
+        created_tenant = True
+    director = session.scalars(
+        select(UserModel).where(
+            UserModel.tenant_key == tenant_key,
+            UserModel.role == "director",
+            UserModel.status == "active",
+        )
+    ).first()
+    created_director = False
+    if director is None:
+        director_name = (payload.director_name or "").strip()
+        if not director_name:
+            _fail(400, "新公司需要填写总监姓名")
+        director = UserModel(
+            tenant_key=tenant_key,
+            user_id=new_id("usr"),
+            feishu_open_id=(payload.director_open_id or "").strip() or None,
+            name=director_name,
+            role="director",
+            manager_id=None,
+            status="active",
+        )
+        session.add(director)
+        created_director = True
+    app_row = session.get(FeishuTenantAppModel, tenant_key)
+    if app_row is None:
+        app_row = FeishuTenantAppModel(
+            tenant_key=tenant_key,
+            app_id=app_id,
+            app_secret_encrypted=encrypt_app_secret(settings, app_secret),
+            status="active",
+        )
+        session.add(app_row)
+    else:
+        app_row.app_id = app_id
+        app_row.app_secret_encrypted = encrypt_app_secret(settings, app_secret)
+        app_row.status = "active"
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor_role="platform_admin",
+        dataset="config",
+        resource_type="feishu_app",
+        resource_id=tenant_key,
+        detail={
+            "app_id": app_id,
+            "created_tenant": created_tenant,
+            "created_director": created_director,
+        },
+    )
+    session.commit()
+    user_count = session.scalar(
+        select(func.count()).select_from(UserModel).where(UserModel.tenant_key == tenant_key)
+    ) or 0
+    return {
+        "tenant": tenant_to_dict(
+            tenant,
+            user_count=int(user_count),
+            director_name=director.name if director else None,
+            director_user_id=director.user_id if director else None,
+            director_bound=bool(director and director.feishu_open_id),
+        ),
+        "director": _user_to_dict(director, []) if director is not None else None,
+        "feishu_app": {
+            "tenant_key": tenant_key, "app_id": app_row.app_id,
+            "status": app_row.status, "source": "tenant",
+        },
+    }
+
+
+def save_tenant_feishu_app(
+    session: Session,
+    tenant_key: str,
+    payload: FeishuAppUpdateRequest,
+    settings: Settings,
+    platform_username: str | None = None,
+) -> dict[str, Any]:
+    """Update an existing company's Feishu app credentials."""
+    tenant = _tenant_or_404(session, tenant_key)
+    existing = session.get(FeishuTenantAppModel, tenant_key)
+    app_id = payload.app_id.strip()
+    if not app_id:
+        _fail(400, "请填写 App ID")
+    secret = (payload.app_secret or "").strip() or None
+    if secret is None:
+        if existing is None or existing.app_id != app_id:
+            _fail(400, "首次配置或更换 App ID 时需要填写 App Secret")
+        secret = decrypt_app_secret(settings, existing.app_secret_encrypted)
+    other = session.scalars(
+        select(FeishuTenantAppModel).where(
+            FeishuTenantAppModel.app_id == app_id,
+            FeishuTenantAppModel.tenant_key != tenant_key,
+        )
+    ).first()
+    if other is not None:
+        _fail(409, "该 App ID 已绑定其他公司")
+    try:
+        info = validate_feishu_app(settings, app_id, secret)
+    except Exception as exc:  # noqa: BLE001 - external API boundary
+        _fail(400, f"无法验证飞书应用凭据：{exc}")
+    detected = str(info.get("tenant_key") or "").strip()
+    if detected and detected != tenant_key:
+        _fail(400, "该飞书应用不属于当前公司")
+    if existing is None:
+        existing = FeishuTenantAppModel(
+            tenant_key=tenant_key, app_id=app_id,
+            app_secret_encrypted=encrypt_app_secret(settings, secret), status="active",
+        )
+        session.add(existing)
+    else:
+        existing.app_id = app_id
+        existing.app_secret_encrypted = encrypt_app_secret(settings, secret)
+        existing.status = "active"
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor_role="platform_admin",
+        dataset="config",
+        resource_type="feishu_app",
+        resource_id=tenant_key,
+        detail={"app_id": app_id, "updated": True},
+    )
+    session.commit()
+    return {
+        "tenant": tenant_to_dict(tenant),
+        "feishu_app": {
+            "tenant_key": tenant_key, "app_id": existing.app_id,
+            "status": existing.status, "source": "tenant",
+        },
+    }
 
 
 def create_tenant(
@@ -544,6 +748,8 @@ def provision_or_login_by_feishu(
     """
     existing = authenticate_user_by_open_id(session, tenant_key, open_id)
     tenant = session.get(TenantModel, tenant_key)
+    if tenant is not None and tenant.status != "active":
+        return None, tenant, False
     if tenant is None:
         resolved_name = (company_name or "").strip() or f"{display_name.strip() or '新用户'}的公司"
         tenant = TenantModel(tenant_key=tenant_key, name=resolved_name, status="active")
@@ -2251,7 +2457,10 @@ def dashboard_overview(
 
     if user.role == "director":
         for alert in session.scalars(
-            select(AlertModel).where(AlertModel.status == "open").order_by(
+            select(AlertModel).where(
+                AlertModel.tenant_key == tenant_key,
+                AlertModel.status == "open",
+            ).order_by(
                 AlertModel.created_at.desc()
             ).limit(10)
         ).all():
@@ -2710,7 +2919,10 @@ def import_anchor_files(
 def notification_settings_view(session: Session, tenant_key: str) -> dict[str, Any]:
     row = session.get(NotificationSettingModel, tenant_key)
     database_chat = row.management_chat_id if row is not None else None
-    env_chat = get_settings().feishu_management_chat_id or None
+    env_chat = (
+        get_settings().feishu_management_chat_id or None
+        if global_chat_fallback_allowed(tenant_key) else None
+    )
     threshold = (
         int(row.celebration_threshold)
         if row is not None and row.celebration_threshold is not None

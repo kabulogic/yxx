@@ -29,6 +29,20 @@ class DirectorCreateRequest(StrictModel):
     feishu_open_id: str | None = Field(default=None, max_length=128)
 
 
+class FeishuAppRegisterRequest(StrictModel):
+    app_id: str = Field(min_length=1, max_length=128)
+    app_secret: str = Field(min_length=1, max_length=256)
+    tenant_key: str | None = Field(default=None, max_length=64)
+    name: str | None = Field(default=None, max_length=256)
+    director_name: str | None = Field(default=None, max_length=128)
+    director_open_id: str | None = Field(default=None, max_length=128)
+
+
+class FeishuAppUpdateRequest(StrictModel):
+    app_id: str = Field(min_length=1, max_length=128)
+    app_secret: str | None = Field(default=None, max_length=256)
+
+
 class UserCreateRequest(StrictModel):
     name: str = Field(min_length=1, max_length=128)
     role: str = Field(default="operator", max_length=16)

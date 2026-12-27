@@ -1,3 +1,4 @@
+import hashlib
 import time
 from dataclasses import dataclass
 
@@ -16,21 +17,44 @@ class _TokenCache:
     expires_at: float
 
 
+# Per-process cache shared by all per-task providers (keyed by app credentials).
+_SHARED_TOKEN_CACHE: dict[str, _TokenCache] = {}
+
+
 class TenantTokenProvider:
-    def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        client: httpx.AsyncClient | None = None,
+        *,
+        app_id: str | None = None,
+        app_secret: str | None = None,
+    ) -> None:
         self.settings = settings
         self.client = client or httpx.AsyncClient(base_url="https://open.feishu.cn")
         self._cache: _TokenCache | None = None
+        self.app_id = app_id if app_id is not None else settings.feishu_app_id
+        self.app_secret = app_secret if app_secret is not None else settings.feishu_app_secret
+
+    @property
+    def _cache_key(self) -> str:
+        secret_hash = hashlib.sha256(self.app_secret.encode("utf-8")).hexdigest()[:16]
+        return f"{self.app_id}:{secret_hash}"
 
     async def get_token(self) -> str:
-        if self._cache and self._cache.expires_at > time.monotonic():
+        now = time.monotonic()
+        if self._cache and self._cache.expires_at > now:
             return self._cache.token
+        shared = _SHARED_TOKEN_CACHE.get(self._cache_key)
+        if shared and shared.expires_at > now:
+            self._cache = shared
+            return shared.token
 
         response = await self.client.post(
             "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
             json={
-                "app_id": self.settings.feishu_app_id,
-                "app_secret": self.settings.feishu_app_secret,
+                "app_id": self.app_id,
+                "app_secret": self.app_secret,
             },
         )
         response.raise_for_status()
@@ -43,4 +67,5 @@ class TenantTokenProvider:
             token=payload["tenant_access_token"],
             expires_at=time.monotonic() + max(expires_in - 60, 1),
         )
+        _SHARED_TOKEN_CACHE[self._cache_key] = self._cache
         return self._cache.token

@@ -21,8 +21,12 @@ class FeishuAdminClient:
         *,
         transport: httpx.BaseTransport | None = None,
         timeout: float = 10.0,
+        app_id: str | None = None,
+        app_secret: str | None = None,
     ) -> None:
         self.settings = settings
+        self.app_id = app_id if app_id is not None else settings.feishu_app_id
+        self.app_secret = app_secret if app_secret is not None else settings.feishu_app_secret
         self._client = httpx.Client(
             base_url=FEISHU_BASE_URL,
             timeout=timeout,
@@ -33,7 +37,7 @@ class FeishuAdminClient:
 
     @property
     def configured(self) -> bool:
-        return bool(self.settings.feishu_app_id and self.settings.feishu_app_secret)
+        return bool(self.app_id and self.app_secret)
 
     def _require_configured(self) -> None:
         if not self.configured:
@@ -61,8 +65,8 @@ class FeishuAdminClient:
             self._client.post(
                 "/open-apis/auth/v3/app_access_token/internal",
                 json={
-                    "app_id": self.settings.feishu_app_id,
-                    "app_secret": self.settings.feishu_app_secret,
+                    "app_id": self.app_id,
+                    "app_secret": self.app_secret,
                 },
             )
         )
@@ -79,8 +83,8 @@ class FeishuAdminClient:
             self._client.post(
                 "/open-apis/auth/v3/tenant_access_token/internal",
                 json={
-                    "app_id": self.settings.feishu_app_id,
-                    "app_secret": self.settings.feishu_app_secret,
+                    "app_id": self.app_id,
+                    "app_secret": self.app_secret,
                 },
             )
         )
@@ -93,7 +97,7 @@ class FeishuAdminClient:
         self._require_configured()
         query = urlencode(
             {
-                "app_id": self.settings.feishu_app_id,
+                "app_id": self.app_id,
                 "redirect_uri": redirect_uri,
                 "state": state,
             }

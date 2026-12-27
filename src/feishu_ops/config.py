@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     feishu_event_encrypt_key: str = ""
     feishu_management_chat_id: str = ""
     feishu_boss_open_ids: str = ""
+    feishu_global_app_tenant_key: str = ""
+    feishu_credential_key: str = ""
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/feishu_ops"
     redis_url: str = "redis://localhost:6379/0"
     object_store_bucket: str = "feishu-ops"

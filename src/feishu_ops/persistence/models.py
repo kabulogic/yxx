@@ -30,6 +30,7 @@ class MessageEventModel(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     message_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    tenant_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
@@ -87,6 +88,7 @@ class AlertModel(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     batch_id: Mapped[str] = mapped_column(String(128), index=True)
+    tenant_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     skill_name: Mapped[str] = mapped_column(String(128))
     subject_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     risk_level: Mapped[str] = mapped_column(String(32))
@@ -656,4 +658,18 @@ class NotificationSettingModel(Base):
     management_chat_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
     celebration_threshold: Mapped[int] = mapped_column(BigInteger, default=300000)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class FeishuTenantAppModel(Base):
+    """Per-tenant Feishu self-built app credentials (encrypted at rest)."""
+
+    __tablename__ = "feishu_tenant_apps"
+    __table_args__ = (UniqueConstraint("app_id", name="uq_feishu_tenant_apps_app_id"),)
+
+    tenant_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    app_id: Mapped[str] = mapped_column(String(128))
+    app_secret_encrypted: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)

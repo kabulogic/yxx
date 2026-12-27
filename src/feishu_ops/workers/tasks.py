@@ -24,6 +24,7 @@ from feishu_ops.delivery.pi_cards import (
     team_upload_form,
 )
 from feishu_ops.delivery.sender import CardSender
+from feishu_ops.integrations.feishu.apps import FeishuAppError, resolve_tenant_app
 from feishu_ops.integrations.feishu.auth import TenantTokenProvider
 from feishu_ops.integrations.feishu.client import FeishuClient
 from feishu_ops.integrations.pi_agent import PiAgentClient
@@ -43,15 +44,33 @@ logger = logging.getLogger(__name__)
 def send_upload_form_task(tenant_key: str, operator_id: str, event_id: str) -> None:
     settings = get_settings()
 
+    engine = create_database_engine(settings.database_url)
+    session_factory = create_session_factory(engine)
+
     async def send() -> None:
+        try:
+            with session_factory() as session:
+                credentials = resolve_tenant_app(session, tenant_key, settings)
+        except FeishuAppError as exc:
+            logger.warning("upload form skipped tenant=%s: %s", tenant_key, exc)
+            return
         async with httpx.AsyncClient(base_url="https://open.feishu.cn") as client:
-            feishu = FeishuClient(TenantTokenProvider(settings, client), client)
+            feishu = FeishuClient(
+                TenantTokenProvider(
+                    settings, client, app_id=credentials.app_id,
+                    app_secret=credentials.app_secret,
+                ),
+                client,
+            )
             await feishu.send_message(
                 "open_id", operator_id, team_upload_form(operator_id),
                 idempotency_key=delivery_id("upload-form", tenant_key, operator_id, event_id),
             )
 
-    asyncio.run(send())
+    try:
+        asyncio.run(send())
+    finally:
+        engine.dispose()
 
 
 @celery_app.task(  # type: ignore[untyped-decorator]
@@ -63,7 +82,16 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
     settings = get_settings()
     engine = create_database_engine(settings.database_url)
     session_factory = create_session_factory(engine)
-    token_provider = TenantTokenProvider(settings)
+    try:
+        with session_factory() as session:
+            credentials = resolve_tenant_app(session, event.tenant_key, settings)
+    except FeishuAppError as exc:
+        logger.warning("message skipped tenant=%s: %s", event.tenant_key, exc)
+        engine.dispose()
+        return
+    token_provider = TenantTokenProvider(
+        settings, app_id=credentials.app_id, app_secret=credentials.app_secret,
+    )
     feishu_client = FeishuClient(token_provider)
     pi = PiAgentClient(settings.pi_agent_url, settings.pi_agent_timeout_seconds)
 
@@ -134,10 +162,23 @@ def check_pi_missing_submissions_task(task: Any, business_date: str | None = Non
     engine = create_database_engine(settings.database_url)
 
     async def process() -> int:
+        session_factory = create_session_factory(engine)
         async with httpx.AsyncClient(base_url="https://open.feishu.cn") as client:
-            return await send_missing_submissions(
-                create_session_factory(engine), FeishuClient(TenantTokenProvider(settings), client), day,
-            )
+            def client_for(tenant_key: str) -> FeishuClient | None:
+                try:
+                    with session_factory() as session:
+                        credentials = resolve_tenant_app(session, tenant_key, settings)
+                except FeishuAppError as exc:
+                    logger.warning("missing submissions skipped tenant=%s: %s", tenant_key, exc)
+                    return None
+                return FeishuClient(
+                    TenantTokenProvider(
+                        settings, client, app_id=credentials.app_id,
+                        app_secret=credentials.app_secret,
+                    ),
+                    client,
+                )
+            return await send_missing_submissions(session_factory, client_for, day)
 
     try:
         return asyncio.run(process())
@@ -158,7 +199,7 @@ def run_anchor_support_guard_task(business_date: str | None = None) -> int:
     try:
         with sessions() as session:
             results = compute_anchor_support_guard_for_all_teams(session, day)
-            queued: list[tuple[str, str, str, dict[str, Any], str]] = []
+            queued: list[tuple[str, str, str, str, dict[str, Any], str]] = []
             for result in results:
                 tenant_key = result["tenant_key"]
                 team = session.get(PiTeamModel, (tenant_key, result["team_id"]))
@@ -182,7 +223,9 @@ def run_anchor_support_guard_task(business_date: str | None = None) -> int:
                                      "team": team.name, "recipient": owner_recipient,
                                      "dataset": "performance"},
                         ))
-                        queued.append((key, owner_recipient, team.name, result, "owner"))
+                        queued.append((
+                            tenant_key, key, owner_recipient, team.name, result, "owner",
+                        ))
                 if pending:
                     directors = session.scalars(
                         select(UserModel).where(
@@ -211,7 +254,8 @@ def run_anchor_support_guard_task(business_date: str | None = None) -> int:
                                      "dataset": "performance"},
                         ))
                         queued.append((
-                            key, director.feishu_open_id, team.name, result, "approval",
+                            tenant_key, key, director.feishu_open_id, team.name, result,
+                            "approval",
                         ))
             session.commit()
 
@@ -219,9 +263,29 @@ def run_anchor_support_guard_task(business_date: str | None = None) -> int:
             if not queued:
                 return 0
             async with httpx.AsyncClient(base_url="https://open.feishu.cn") as client:
-                feishu = FeishuClient(TenantTokenProvider(settings, client), client)
                 sent = 0
-                for key, recipient, team_name, result, card_kind in queued:
+                clients: dict[str, FeishuClient] = {}
+                for tenant_key, key, recipient, team_name, result, card_kind in queued:
+                    feishu = clients.get(tenant_key)
+                    if feishu is None:
+                        try:
+                            with sessions() as session:
+                                credentials = resolve_tenant_app(
+                                    session, tenant_key, settings,
+                                )
+                        except FeishuAppError as exc:
+                            logger.warning(
+                                "anchor support skipped tenant=%s: %s", tenant_key, exc,
+                            )
+                            continue
+                        feishu = FeishuClient(
+                            TenantTokenProvider(
+                                settings, client, app_id=credentials.app_id,
+                                app_secret=credentials.app_secret,
+                            ),
+                            client,
+                        )
+                        clients[tenant_key] = feishu
                     if card_kind == "approval":
                         content = anchor_approval_card(result, team_name, day.isoformat())
                     else:

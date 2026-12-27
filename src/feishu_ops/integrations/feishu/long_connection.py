@@ -1,5 +1,7 @@
 import json
 import logging
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -19,6 +21,7 @@ from feishu_ops.application.agent_requests import build_agent_request
 from feishu_ops.application.pi_context import event_order, select_team
 from feishu_ops.config import Settings, get_settings
 from feishu_ops.delivery.pi_cards import CONFIRM_TEAM_ACTION, UPLOAD_MENU_KEY, team_upload_card
+from feishu_ops.integrations.feishu.apps import FeishuAppCredentials, list_runtime_apps
 from feishu_ops.persistence.database import create_database_engine, create_session_factory
 from feishu_ops.persistence.models import UserModel
 from feishu_ops.workers.celery_app import celery_app
@@ -41,42 +44,102 @@ class LongConnectionListener:
         settings: Settings,
         session_factory: Callable[[], Any],
         event_enqueue: Callable[[EventEnvelope], None] | None = None,
+        *,
+        apps: list[FeishuAppCredentials] | None = None,
     ) -> None:
         self.settings = settings
         self.session_factory = session_factory
         self.event_enqueue = event_enqueue or self._enqueue_event
+        default_app = FeishuAppCredentials(
+            app_id=settings.feishu_app_id,
+            app_secret=settings.feishu_app_secret,
+            tenant_key=None,
+            source="global",
+        )
+        self._apps = apps or [default_app]
+        self._default_app = self._apps[0]
+
+    @staticmethod
+    def _app_matches(app: FeishuAppCredentials, app_id: str, tenant_key: str) -> bool:
+        return app_id == app.app_id and (
+            app.tenant_key is None or tenant_key == app.tenant_key
+        )
 
     def start(self) -> None:
-        handler = (
-            lark.EventDispatcherHandler.builder("", "")
-            .register_p2_im_message_receive_v1(self.handle_message)
-            .register_p2_application_bot_menu_v6(self.handle_bot_menu)
-            .register_p2_card_action_trigger(self.handle_card_action)
-            .build()
-        )
-        client = lark.ws.Client(
-            self.settings.feishu_app_id,
-            self.settings.feishu_app_secret,
-            event_handler=handler,
-            log_level=lark.LogLevel.WARNING,
-        )
-        logger.info("starting Feishu long connection")
-        client.start()
+        with self.session_factory() as session:
+            apps = list_runtime_apps(session, self.settings)
+        if not apps:
+            logger.warning("no Feishu apps configured; long connection not started")
+            return
+        self._apps = apps
+        self._default_app = apps[0]
+        threads = []
+        for app in apps:
+            thread = threading.Thread(
+                target=self._run_app, args=(app,),
+                name=f"feishu-ws-{app.app_id}", daemon=False,
+            )
+            thread.start()
+            threads.append(thread)
+        for thread in threads:
+            thread.join()
 
-    def handle_message(self, event: P2ImMessageReceiveV1) -> None:
+    def _run_app(self, app: FeishuAppCredentials) -> None:
+        while True:
+            try:
+                handler = (
+                    lark.EventDispatcherHandler.builder("", "")
+                    .register_p2_im_message_receive_v1(
+                        lambda event, current=app: self.handle_message(event, app=current)
+                    )
+                    .register_p2_application_bot_menu_v6(
+                        lambda event, current=app: self.handle_bot_menu(event, app=current)
+                    )
+                    .register_p2_card_action_trigger(
+                        lambda event, current=app: self.handle_card_action(event, app=current)
+                    )
+                    .build()
+                )
+                client = lark.ws.Client(
+                    app.app_id,
+                    app.app_secret,
+                    event_handler=handler,
+                    log_level=lark.LogLevel.WARNING,
+                )
+                logger.info(
+                    "starting Feishu long connection app_id=%s tenant_key=%s",
+                    app.app_id, app.tenant_key,
+                )
+                client.start()
+            except Exception:
+                logger.exception("Feishu long connection failed app_id=%s", app.app_id)
+            time.sleep(5)
+
+    def handle_message(
+        self, event: P2ImMessageReceiveV1, *, app: FeishuAppCredentials | None = None,
+    ) -> None:
+        current = app or self._default_app
         envelope = event_to_envelope(event)
+        if not self._app_matches(current, envelope.app_id, envelope.tenant_key):
+            logger.warning(
+                "message event rejected app_id=%s tenant_key=%s",
+                envelope.app_id, envelope.tenant_key,
+            )
+            return
         accepted = process_event(envelope, self.session_factory, self.event_enqueue)
         logger.info(
-            "received Feishu message message_id=%s accepted=%s",
-            envelope.message_id,
-            accepted,
+            "received Feishu message tenant_key=%s message_id=%s accepted=%s",
+            envelope.tenant_key, envelope.message_id, accepted,
         )
 
-    def handle_bot_menu(self, data: P2ApplicationBotMenuV6) -> None:
+    def handle_bot_menu(
+        self, data: P2ApplicationBotMenuV6, *, app: FeishuAppCredentials | None = None,
+    ) -> None:
+        current = app or self._default_app
         header, event = data.header, data.event
         if (
-            not header or header.app_id != self.settings.feishu_app_id
-            or not header.tenant_key or not header.event_id or not event
+            not header or not header.tenant_key or not header.event_id or not event
+            or not self._app_matches(current, header.app_id, header.tenant_key)
             or event.event_key != UPLOAD_MENU_KEY or not event.operator
             or not event.operator.operator_id or not event.operator.operator_id.open_id
         ):
@@ -86,11 +149,15 @@ class LongConnectionListener:
             args=[header.tenant_key, event.operator.operator_id.open_id, header.event_id],
         )
 
-    def handle_card_action(self, data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
+    def handle_card_action(
+        self, data: P2CardActionTrigger, *, app: FeishuAppCredentials | None = None,
+    ) -> P2CardActionTriggerResponse:
+        current = app or self._default_app
         header, event = data.header, data.event
         if (
-            not header or header.app_id != self.settings.feishu_app_id
-            or not header.tenant_key or not header.event_id or not event or not event.action
+            not header or not header.tenant_key or not header.event_id or not event
+            or not event.action
+            or not self._app_matches(current, header.app_id, header.tenant_key)
         ):
             return P2CardActionTriggerResponse()
         action_value = event.action.value if isinstance(event.action.value, dict) else {}

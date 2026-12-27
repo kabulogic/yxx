@@ -96,14 +96,27 @@ function bindCopy(root) {
 async function renderLogin() {
   const params = new URLSearchParams(location.search);
   let notice = '';
+  const errorMessages = {
+    admin_only: '后台仅对运营总监和运营主管开放，运营账号请使用飞书机器人。',
+    oauth_tenant: '飞书返回的组织与所选公司不一致，请确认选择了正确的公司。',
+    oauth_app: '该公司尚未配置可用的飞书应用，请联系平台管理员。',
+    oauth_state: '登录状态已失效，请重新发起登录。',
+    oauth_exchange: '飞书授权失败，请重试。',
+    oauth_user: '无法读取飞书用户信息，请重试。',
+    bind_tenant: '该飞书账号不属于绑定链接对应的公司。',
+    bind_expired: '绑定链接已过期，请联系平台管理员重新生成。',
+    bind_user: '绑定用户不存在或已停用。',
+    unbound: '未找到对应的后台用户，请联系本公司总监或平台管理员。',
+  };
   if (params.get('error')) {
-    const errorText = params.get('error') === 'admin_only'
-      ? '后台仅对运营总监和运营主管开放，运营账号请使用飞书机器人。'
-      : params.get('error');
-    notice = `<div class="alert alert-error">${params.get('error') === 'admin_only' ? esc(errorText) : `登录或绑定失败：${esc(errorText)}`}</div>`;
+    const code = params.get('error');
+    const errorText = errorMessages[code] || code;
+    notice = `<div class="alert alert-error">${esc(errorText)}</div>`;
   }
   if (params.get('bound')) notice = '<div class="alert alert-info">飞书账号绑定成功。</div>';
   const cfg = state.config || { platform_login: false, dev_login: false, feishu_oauth: false };
+  const tenants = Array.isArray(cfg.feishu_tenants) ? cfg.feishu_tenants : [];
+  const selectedTenant = params.get('tenant') || (tenants.length === 1 ? tenants[0].tenant_key : '');
   app.innerHTML = `
     <div class="login-page">
       <div class="login-card">
@@ -112,10 +125,10 @@ async function renderLogin() {
         <div class="sub">宝宝秀传媒 · 团队与运营数据管理</div>
         <div class="login-role-hint">仅支持运营总监和运营主管登录；运营账号请使用飞书机器人。</div>
         ${notice}
-        ${cfg.feishu_oauth ? `<a class="btn btn-primary" style="display:block;text-align:center;padding:10px" href="/api/auth/feishu/authorize">飞书授权登录</a>
-          <div class="hint" style="margin-top:8px;color:#646a73;font-size:12px">${cfg.auto_provision
-            ? '首次使用飞书登录会自动识别公司；新公司会自动创建并把你设为总监。已由总监录入的员工，用与后台录入一致的姓名即可自动绑定。'
-            : '未绑定飞书账号？请联系本公司总监在后台生成绑定链接。'}</div>` : ''}
+        ${cfg.feishu_oauth ? `
+          ${tenants.length > 1 ? `<div class="field"><label>公司</label><select id="login-tenant">${options(tenants.map((t) => ({ value: t.tenant_key, label: t.name })), selectedTenant, '请选择公司')}</select></div>` : ''}
+          <button class="btn btn-primary" id="feishu-login-btn" style="display:block;width:100%;text-align:center;padding:10px">飞书授权登录</button>
+          <div class="hint" style="margin-top:8px;color:#646a73;font-size:12px">请选择本公司后用本公司飞书账号授权登录；未绑定飞书账号请联系本公司总监生成绑定链接。</div>` : ''}
         ${cfg.platform_login ? `
           <div class="login-section">
             <h3>平台管理员登录</h3>
@@ -133,6 +146,15 @@ async function renderLogin() {
           </div>` : ''}
       </div>
     </div>`;
+  const feishuLoginBtn = document.getElementById('feishu-login-btn');
+  if (feishuLoginBtn) {
+    feishuLoginBtn.addEventListener('click', () => {
+      const select = document.getElementById('login-tenant');
+      const tenant = select ? select.value : (tenants[0] ? tenants[0].tenant_key : '');
+      if (tenants.length && !tenant) { toast('请先选择公司', 'error'); return; }
+      location.href = '/api/auth/feishu/authorize' + (tenant ? `?tenant=${encodeURIComponent(tenant)}` : '');
+    });
+  }
   const form = document.getElementById('platform-login-form');
   if (form) {
     form.addEventListener('submit', async (event) => {
@@ -198,17 +220,18 @@ async function renderPlatform() {
   const tenants = await api('/api/platform/tenants');
   main.innerHTML = `
     <div class="page-head"><div><div class="breadcrumb">平台管理 / 公司管理</div><h2>公司管理</h2></div>
-      <button class="btn btn-primary" id="create-tenant-btn">+ 新建公司</button></div>
+      <div class="actions"><button class="btn btn-primary" id="register-feishu-app-btn">+ 接入飞书自建应用</button><button class="btn" id="create-tenant-btn">+ 新建公司</button></div></div>
     <div class="card"><div class="table-wrap">
-      <table><thead><tr><th>公司</th><th>tenant_key</th><th>总监</th><th>总监飞书</th><th>用户数</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
+      <table><thead><tr><th>公司</th><th>tenant_key</th><th>飞书应用</th><th>总监</th><th>总监飞书</th><th>用户数</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
       <tbody>${tenants.length ? tenants.map((t) => `<tr>
         <td>${esc(t.name)}</td><td class="mono">${esc(t.tenant_key)}</td>
+        <td>${t.feishu_app ? `<div class="mono small">${esc(t.feishu_app.app_id)}</div><span class="tag ${t.feishu_app.status === 'active' ? 'tag-green' : 'tag-orange'}">${t.feishu_app.source === 'global' ? '全局默认应用' : '公司自建应用'}</span>` : '<span class="tag tag-orange">未配置</span>'}</td>
         <td>${esc(t.director_name || '—')}</td>
         <td>${t.director_bound ? '<span class="tag tag-green">已绑定</span>' : '<span class="tag tag-orange">未绑定</span>'}</td>
         <td>${t.user_count}</td>
         <td><span class="tag ${t.status === 'active' ? 'tag-green' : 'tag-orange'}">${esc(t.status)}</span></td>
         <td class="muted small">${esc(t.created_at || '')}</td>
-        <td>${t.director_user_id ? `<button class="btn-link" data-platform-bind="${esc(t.tenant_key)}">生成总监绑定链接</button>` : '—'}</td></tr>`).join('') : '<tr><td colspan="8"><div class="empty">还没有公司，点击右上角新建</div></td></tr>'}</tbody></table>
+        <td><div class="actions">${t.director_user_id ? `<button class="btn-link" data-platform-bind="${esc(t.tenant_key)}">生成总监绑定链接</button>` : ''}<button class="btn-link" data-platform-app="${esc(t.tenant_key)}">配置飞书应用</button></div></td></tr>`).join('') : '<tr><td colspan="9"><div class="empty">还没有公司，点击右上角接入飞书自建应用</div></td></tr>'}</tbody></table>
     </div></div>`;
   main.querySelectorAll('[data-platform-bind]').forEach((btn) => btn.addEventListener('click', async () => {
     try {
@@ -221,6 +244,59 @@ async function renderPlatform() {
       bindCopy(mask);
     } catch (err) { toast(err.message, 'error'); }
   }));
+  main.querySelectorAll('[data-platform-app]').forEach((btn) => btn.addEventListener('click', () => {
+    const tenant = tenants.find((t) => t.tenant_key === btn.dataset.platformApp);
+    if (!tenant) return;
+    const currentApp = tenant.feishu_app || null;
+    const mask = modal(`<h3>配置飞书应用：${esc(tenant.name)}</h3>
+      <form id="tenant-app-form">
+        <div class="alert alert-info">填写该公司的企业自建应用凭据（App ID / App Secret）。应用必须属于 tenant_key <span class="mono">${esc(tenant.tenant_key)}</span>。首次配置或更换 App ID 必须填写 App Secret；只改其他信息可留空保持原密钥。</div>
+        ${formField('App ID', `<input id="ta-app-id" type="text" value="${esc(currentApp ? currentApp.app_id : '')}" placeholder="cli_xxx" />`, true)}
+        ${formField('App Secret', '<input id="ta-app-secret" type="text" placeholder="留空则保持原密钥" />', !currentApp)}
+        <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
+      </form>`, true);
+    closeOn(mask, '[data-close]');
+    mask.querySelector('#tenant-app-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await api(`/api/platform/tenants/${tenant.tenant_key}/feishu-app`, { method: 'PUT', body: {
+          app_id: mask.querySelector('#ta-app-id').value.trim(),
+          app_secret: mask.querySelector('#ta-app-secret').value.trim() || null,
+        }});
+        mask.remove();
+        toast('飞书应用已保存', 'success');
+        renderPlatform();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }));
+  document.getElementById('register-feishu-app-btn').addEventListener('click', () => {
+    const mask = modal(`<h3>接入飞书自建应用</h3>
+      <form id="register-feishu-app-form">
+        <div class="alert alert-info">请先在客户公司的飞书开放平台创建企业自建应用（机器人），并开通消息、通讯录等权限，发布应用版本。建议同时开通 tenant:tenant:readonly 权限，可自动识别并校验公司。接入后需重启事件监听服务，使新应用建立长连接。</div>
+        ${formField('App ID', '<input id="fa-app-id" type="text" placeholder="cli_xxx" />', true)}
+        ${formField('App Secret', '<input id="fa-app-secret" type="text" />', true)}
+        ${formField('总监姓名', '<input id="fa-director" type="text" placeholder="已有总监可留空" />')}
+        ${formField('公司名称', '<input id="fa-name" type="text" placeholder="可选，默认取飞书企业名称" />')}
+        ${formField('tenant_key', '<input id="fa-tenant" type="text" placeholder="可选；应用已开通 tenant:tenant:readonly 时可留空" />', false, '应用已开通 tenant:tenant:readonly 时可留空，自动识别公司')}
+        <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">接入</button></div>
+      </form>`, true);
+    closeOn(mask, '[data-close]');
+    mask.querySelector('#register-feishu-app-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await api('/api/platform/feishu-apps', { method: 'POST', body: {
+          app_id: mask.querySelector('#fa-app-id').value.trim(),
+          app_secret: mask.querySelector('#fa-app-secret').value.trim(),
+          director_name: mask.querySelector('#fa-director').value.trim() || null,
+          name: mask.querySelector('#fa-name').value.trim() || null,
+          tenant_key: mask.querySelector('#fa-tenant').value.trim() || null,
+        }});
+        mask.remove();
+        toast('飞书应用已接入，请为总监生成绑定链接', 'success');
+        renderPlatform();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  });
   document.getElementById('create-tenant-btn').addEventListener('click', () => {
     const mask = modal(`<h3>新建公司</h3>
       <form id="tenant-form">

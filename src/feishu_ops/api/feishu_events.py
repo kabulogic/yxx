@@ -118,6 +118,7 @@ def process_event(
             claimed = MessageEventRepository(session).claim(
                 envelope.message_id,
                 envelope.payload,
+                tenant_key=envelope.tenant_key,
             )
         if not claimed:
             return False

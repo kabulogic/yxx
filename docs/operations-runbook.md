@@ -262,3 +262,7 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 ## 飞书组织切换
 
 从测试组织切换到真实飞书组织的完整操作（新建应用、权限、事件订阅、清理数据、改 `.env`、首次登录与验证）见 `docs/feishu-organization-switch-guide.md`。
+
+## 多飞书组织接入（每公司自建应用）
+
+多组织接入方案、客户公司自建应用配置、平台录入、登录/事件路由、环境变量和验证清单见 `docs/feishu-multi-tenant-self-built-apps.md`。

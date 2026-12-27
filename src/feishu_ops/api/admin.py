@@ -21,6 +21,8 @@ from feishu_ops.admin.schemas import (
     AnchorUpdateRequest,
     DevLoginRequest,
     DirectorCreateRequest,
+    FeishuAppRegisterRequest,
+    FeishuAppUpdateRequest,
     GrantCreateRequest,
     GrantUpdateRequest,
     NotificationSettingsRequest,
@@ -47,6 +49,11 @@ from feishu_ops.admin.security import (
     verify_payload,
 )
 from feishu_ops.config import Settings
+from feishu_ops.integrations.feishu.apps import (
+    FeishuAppError,
+    list_login_tenants,
+    resolve_tenant_app,
+)
 from feishu_ops.persistence.database import create_database_engine, create_session_factory
 from feishu_ops.persistence.models import TenantModel, UserModel
 
@@ -65,6 +72,15 @@ def create_admin_router(
         with make_session() as session:
             yield session
 
+    def tenant_feishu_client(session: Session, tenant_key: str) -> FeishuAdminClient:
+        try:
+            credentials = resolve_tenant_app(session, tenant_key, settings)
+        except FeishuAppError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return FeishuAdminClient(
+            settings, app_id=credentials.app_id, app_secret=credentials.app_secret,
+        )
+
     def current_principal(request: Request) -> Principal:
         return principal_from_request(request, secret)
 
@@ -79,6 +95,9 @@ def create_admin_router(
             raise HTTPException(status_code=401, detail="账号已失效")
         if user.role not in service.ADMIN_ROLES:
             raise HTTPException(status_code=403, detail="后台仅对运营总监和运营主管开放")
+        tenant = session.get(TenantModel, user.tenant_key)
+        if tenant is not None and tenant.status != "active":
+            raise HTTPException(status_code=403, detail="该公司已停用")
         return user
 
     def platform_principal(principal: Principal = Depends(current_principal)) -> Principal:
@@ -143,14 +162,16 @@ def create_admin_router(
 
     # ---------------------------------------------------------------- auth
     @auth_router.get("/config")
-    def auth_config() -> dict[str, Any]:
+    def auth_config(session: Session = Depends(db_session)) -> dict[str, Any]:
+        tenants = list_login_tenants(session, settings)
         return {
             "platform_login": bool(
                 settings.admin_username
                 and (settings.admin_password or settings.admin_password_hash)
             ),
             "dev_login": bool(settings.admin_dev_login),
-            "feishu_oauth": bool(settings.feishu_app_id and settings.feishu_app_secret),
+            "feishu_oauth": bool(tenants),
+            "feishu_tenants": tenants,
             "auto_provision": bool(settings.admin_auto_provision),
         }
 
@@ -206,6 +227,8 @@ def create_admin_router(
         if user.role not in service.ADMIN_ROLES:
             raise HTTPException(status_code=403, detail="后台仅对运营总监和运营主管开放")
         tenant = session.get(TenantModel, user.tenant_key)
+        if tenant is not None and tenant.status != "active":
+            raise HTTPException(status_code=403, detail="该公司已停用")
         data = user_payload(user)
         data["csrf_token"] = principal.csrf
         data["tenant_name"] = tenant.name if tenant else user.tenant_key
@@ -213,23 +236,46 @@ def create_admin_router(
         return data
 
     @auth_router.get("/feishu/authorize")
-    def feishu_authorize(request: Request, bind_token: str | None = None) -> RedirectResponse:
-        client = FeishuAdminClient(settings)
-        if not client.configured:
-            raise HTTPException(status_code=503, detail="飞书应用未配置")
+    def feishu_authorize(
+        request: Request,
+        bind_token: str | None = None,
+        tenant: str | None = None,
+        session: Session = Depends(db_session),
+    ) -> RedirectResponse:
         state_payload: dict[str, Any] = {
             "k": "oauth",
             "exp": int(time.time()) + 10 * 60,
         }
+        bound_tenant: str | None = None
         if bind_token:
             bound = verify_payload(bind_token, secret)
             if bound is None or bound.get("k") != "bind":
                 raise HTTPException(status_code=400, detail="绑定链接无效或已过期")
+            bound_tenant = str(bound.get("t") or "") or None
             state_payload["b"] = bind_token
+        tenant_key = (tenant or "").strip() or bound_tenant
+        if not tenant_key:
+            available = list_login_tenants(session, settings)
+            if len(available) == 1:
+                tenant_key = available[0]["tenant_key"]
+            else:
+                raise HTTPException(status_code=400, detail="请先选择公司")
+        if bound_tenant and tenant_key != bound_tenant:
+            raise HTTPException(status_code=400, detail="绑定链接与所选公司不一致")
+        try:
+            credentials = resolve_tenant_app(session, tenant_key, settings)
+        except FeishuAppError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if not (credentials.app_id and credentials.app_secret):
+            raise HTTPException(status_code=503, detail="飞书应用未配置")
+        state_payload["t"] = tenant_key
         state = sign_payload(state_payload, secret)
         redirect_uri = settings.admin_oauth_redirect_uri or (
             (settings.admin_public_base_url or str(request.base_url)).rstrip("/")
             + "/api/auth/feishu/callback"
+        )
+        client = FeishuAdminClient(
+            settings, app_id=credentials.app_id, app_secret=credentials.app_secret,
         )
         return RedirectResponse(client.authorize_url(redirect_uri, state), status_code=302)
 
@@ -244,7 +290,16 @@ def create_admin_router(
         state_payload = verify_payload(state, secret)
         if state_payload is None or state_payload.get("k") != "oauth":
             return RedirectResponse("/admin/?error=oauth_state", status_code=302)
-        client = FeishuAdminClient(settings)
+        state_tenant = state_payload.get("t")
+        if not isinstance(state_tenant, str) or not state_tenant:
+            return RedirectResponse("/admin/?error=oauth_state", status_code=302)
+        try:
+            credentials = resolve_tenant_app(session, state_tenant, settings)
+        except FeishuAppError:
+            return RedirectResponse("/admin/?error=oauth_app", status_code=302)
+        client = FeishuAdminClient(
+            settings, app_id=credentials.app_id, app_secret=credentials.app_secret,
+        )
         try:
             info = client.exchange_code(code)
         except Exception:  # noqa: BLE001 - external API boundary
@@ -253,6 +308,8 @@ def create_admin_router(
         tenant_key = info.get("tenant_key")
         if not isinstance(open_id, str) or not isinstance(tenant_key, str):
             return RedirectResponse("/admin/?error=oauth_user", status_code=302)
+        if tenant_key != state_tenant:
+            return RedirectResponse("/admin/?error=oauth_tenant", status_code=302)
         bind_token = state_payload.get("b")
         if isinstance(bind_token, str):
             bound = verify_payload(bind_token, secret)
@@ -262,6 +319,8 @@ def create_admin_router(
             bind_user_id = bound.get("u")
             if not isinstance(bind_tenant, str) or not isinstance(bind_user_id, str):
                 return RedirectResponse("/admin/?error=bind_invalid", status_code=302)
+            if bind_tenant != state_tenant:
+                return RedirectResponse("/admin/?error=bind_tenant", status_code=302)
             user = session.get(UserModel, (bind_tenant, bind_user_id))
             if user is None or user.status != "active":
                 return RedirectResponse("/admin/?error=bind_user", status_code=302)
@@ -351,7 +410,7 @@ def create_admin_router(
         session: Session = Depends(db_session),
         _: Principal = Depends(platform_principal),
     ) -> list[dict[str, Any]]:
-        return service.list_tenants(session)
+        return service.list_tenants(session, settings)
 
     @platform_router.post("/tenants")
     def platform_create_tenant(
@@ -366,6 +425,27 @@ def create_admin_router(
             director_name=payload.director_name,
             director_open_id=payload.director_open_id,
             platform_username=settings.admin_username,
+        )
+
+    @platform_router.post("/feishu-apps")
+    def platform_register_feishu_app(
+        payload: FeishuAppRegisterRequest,
+        session: Session = Depends(db_session),
+        _: Principal = Depends(platform_principal),
+    ) -> dict[str, Any]:
+        return service.register_feishu_app(
+            session, payload, settings, platform_username=settings.admin_username,
+        )
+
+    @platform_router.put("/tenants/{tenant_key}/feishu-app")
+    def platform_save_tenant_feishu_app(
+        tenant_key: str,
+        payload: FeishuAppUpdateRequest,
+        session: Session = Depends(db_session),
+        _: Principal = Depends(platform_principal),
+    ) -> dict[str, Any]:
+        return service.save_tenant_feishu_app(
+            session, tenant_key, payload, settings, platform_username=settings.admin_username,
         )
 
     @platform_router.post("/tenants/{tenant_key}/director")
@@ -825,7 +905,7 @@ def create_admin_router(
     ) -> dict[str, Any]:
         require_director(user)
         try:
-            chats = service.list_chats(FeishuAdminClient(settings))
+            chats = service.list_chats(tenant_feishu_client(session, user.tenant_key))
         except HTTPException:
             chats = None
         if chats is not None and not any(
@@ -865,26 +945,29 @@ def create_admin_router(
     # ---------------------------------------------------------------- feishu
     @admin_router.get("/feishu/chats")
     def admin_feishu_chats(
+        session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> list[dict[str, Any]]:
         require_admin_role(user)
-        return service.list_chats(FeishuAdminClient(settings))
+        return service.list_chats(tenant_feishu_client(session, user.tenant_key))
 
     @admin_router.get("/feishu/users")
     def admin_feishu_users(
         query: str = "",
+        session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> list[dict[str, Any]]:
         require_admin_role(user)
-        return service.list_feishu_users(FeishuAdminClient(settings), query)
+        return service.list_feishu_users(tenant_feishu_client(session, user.tenant_key), query)
 
     @admin_router.post("/feishu/chats/{chat_id}/test-message")
     def admin_feishu_test(
         chat_id: str,
+        session: Session = Depends(db_session),
         user: UserModel = Depends(current_user),
     ) -> dict[str, Any]:
         require_director(user)
-        return service.send_test_message(FeishuAdminClient(settings), chat_id)
+        return service.send_test_message(tenant_feishu_client(session, user.tenant_key), chat_id)
 
     root = APIRouter()
     root.include_router(auth_router)

@@ -22,7 +22,9 @@ logger = logging.getLogger(__name__)
 
 
 async def send_missing_submissions(
-    sessions: Callable[[], Session], feishu: FeishuClient, day: date,
+    sessions: Callable[[], Session],
+    feishu: FeishuClient | Callable[[str], FeishuClient | None],
+    day: date,
     *, management_chat_id: str | None = None,
 ) -> int:
     with sessions() as session:
@@ -78,7 +80,11 @@ async def send_missing_submissions(
                     lines.append(f"- **{GROUP_LABELS[group]}**　待提交 {labels}")
                 card = _card("09:00 运营缺报", lines)
                 card["header"]["template"] = "orange"
-                delivery.message_id = await feishu.send_message(
+                client = feishu(tenant_key) if callable(feishu) else feishu
+                if client is None:
+                    session.commit()
+                    continue
+                delivery.message_id = await client.send_message(
                     receive_type, recipient, card, idempotency_key=key,
                 )
                 session.commit()
