@@ -521,7 +521,7 @@ def register_feishu_app(
     if director is None:
         director_name = (payload.director_name or "").strip()
         if not director_name:
-            _fail(400, "新公司需要填写总监姓名")
+            _fail(400, "新公司需要填写总监姓名（如该公司已有总监可留空）")
         director = UserModel(
             tenant_key=tenant_key,
             user_id=new_id("usr"),

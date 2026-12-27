@@ -296,10 +296,10 @@ async function renderPlatform() {
   document.getElementById('register-feishu-app-btn').addEventListener('click', () => {
     const mask = modal(`<h3>接入飞书自建应用</h3>
       <form id="register-feishu-app-form">
-        <div class="alert alert-info">请先在客户公司的飞书开放平台创建企业自建应用（机器人），并开通消息、通讯录等权限，发布应用版本。建议同时开通 tenant:tenant:readonly 权限，可自动识别并校验公司。事件监听服务会自动发现新应用并建立长连接（默认每 10 秒检查一次）。</div>
+        <div class="alert alert-info">请先在客户公司的飞书开放平台创建企业自建应用（机器人），并开通消息、通讯录等权限，发布应用版本。建议同时开通 tenant:tenant:readonly 权限，可自动识别并校验公司。事件监听服务会自动发现新应用并建立长连接（默认每 10 秒检查一次）。<br>新公司必须填写总监姓名；已存在且已有总监的公司可留空。</div>
         ${formField('App ID', '<input id="fa-app-id" type="text" placeholder="只填 cli_ 开头的 App ID，不要带 app id 前缀" />', true, '只填写 App ID 本身，例如 cli_xxxxxxxx')}
         ${formField('App Secret', '<input id="fa-app-secret" type="password" autocomplete="new-password" />', true)}
-        ${formField('总监姓名', '<input id="fa-director" type="text" placeholder="已有总监可留空" />')}
+        ${formField('总监姓名', '<input id="fa-director" type="text" placeholder="新公司必填；已有总监可留空" />', false, '新公司接入时请填写运营总监姓名；如果该公司已有总监可留空')}
         ${formField('公司名称', '<input id="fa-name" type="text" placeholder="可选，默认取飞书企业名称" />')}
         ${formField('tenant_key', '<input id="fa-tenant" type="text" placeholder="可选；应用已开通 tenant:tenant:readonly 时可留空" />', false, '应用已开通 tenant:tenant:readonly 时可留空，自动识别公司')}
         <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">接入</button></div>
