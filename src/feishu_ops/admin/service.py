@@ -603,9 +603,13 @@ def save_tenant_feishu_app(
         _fail(400, "请填写 App ID")
     secret = (payload.app_secret or "").strip() or None
     if secret is None:
-        if existing is None or existing.app_id != app_id:
+        if existing is not None and existing.app_id == app_id:
+            secret = decrypt_app_secret(settings, existing.app_secret_encrypted)
+        elif app_id == settings.feishu_app_id and settings.feishu_app_secret:
+            # Migrating the legacy global app into a tenant-specific row.
+            secret = settings.feishu_app_secret
+        else:
             _fail(400, "首次配置或更换 App ID 时需要填写 App Secret")
-        secret = decrypt_app_secret(settings, existing.app_secret_encrypted)
     other = session.scalars(
         select(FeishuTenantAppModel).where(
             FeishuTenantAppModel.app_id == app_id,
