@@ -6,6 +6,11 @@ from urllib.parse import urlencode
 import httpx
 
 from feishu_ops.config import Settings
+from feishu_ops.integrations.feishu.token_cache import (
+    sync_get_token,
+    sync_set_token,
+    token_cache_key,
+)
 
 FEISHU_BASE_URL = "https://open.feishu.cn"
 
@@ -61,6 +66,12 @@ class FeishuAdminClient:
         self._require_configured()
         if self._app_token and self._app_token_expires_at > 0 and time.time() < self._app_token_expires_at:
             return self._app_token
+        cache_key = f"feishu:app_token:{token_cache_key(self.app_id, self.app_secret)}"
+        cached = sync_get_token(self.settings, cache_key)
+        if cached:
+            self._app_token = cached
+            self._app_token_expires_at = time.time() + 60
+            return cached
         payload = self._json(
             self._client.post(
                 "/open-apis/auth/v3/app_access_token/internal",
@@ -73,12 +84,18 @@ class FeishuAdminClient:
         token = payload.get("app_access_token")
         if not isinstance(token, str) or not token:
             raise FeishuClientError("无法获取飞书 app_access_token")
+        ttl = max(int(payload.get("expire", 7200)) - 120, 1)
         self._app_token = token
-        self._app_token_expires_at = time.time() + int(payload.get("expire", 7200)) - 120
+        self._app_token_expires_at = time.time() + ttl
+        sync_set_token(self.settings, cache_key, token, ttl)
         return token
 
     def tenant_access_token(self) -> str:
         self._require_configured()
+        cache_key = f"feishu:tenant_token:{token_cache_key(self.app_id, self.app_secret)}"
+        cached = sync_get_token(self.settings, cache_key)
+        if cached:
+            return cached
         payload = self._json(
             self._client.post(
                 "/open-apis/auth/v3/tenant_access_token/internal",
@@ -91,6 +108,8 @@ class FeishuAdminClient:
         token = payload.get("tenant_access_token")
         if not isinstance(token, str) or not token:
             raise FeishuClientError("无法获取飞书 tenant_access_token")
+        ttl = max(int(payload.get("expire", 7200)) - 120, 1)
+        sync_set_token(self.settings, cache_key, token, ttl)
         return token
 
     def authorize_url(self, redirect_uri: str, state: str) -> str:

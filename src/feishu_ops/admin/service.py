@@ -35,6 +35,7 @@ from feishu_ops.admin.schemas import (
     TeamAnchorUpdateRequest,
     TeamCreateRequest,
     TeamUpdateRequest,
+    TenantUpdateRequest,
     UserCreateRequest,
     UserUpdateRequest,
 )
@@ -637,6 +638,42 @@ def save_tenant_feishu_app(
             "status": existing.status, "source": "tenant",
         },
     }
+
+
+def update_tenant(
+    session: Session,
+    tenant_key: str,
+    payload: TenantUpdateRequest,
+    *,
+    fields_set: set[str],
+    platform_username: str | None = None,
+) -> dict[str, Any]:
+    tenant = _tenant_or_404(session, tenant_key)
+    before = {"name": tenant.name, "status": tenant.status}
+    if "name" in fields_set and payload.name is not None:
+        name = payload.name.strip()
+        if not name:
+            _fail(400, "公司名称不能为空")
+        tenant.name = name
+    if "status" in fields_set and payload.status is not None:
+        if payload.status not in {"active", "disabled"}:
+            _fail(400, "公司状态只能是 active 或 disabled")
+        tenant.status = payload.status
+    record_audit(
+        session,
+        tenant_key=tenant_key,
+        action="manage",
+        actor_role="platform_admin",
+        dataset="config",
+        resource_type="tenant",
+        resource_id=tenant_key,
+        detail={
+            "before": before,
+            "after": {"name": tenant.name, "status": tenant.status},
+        },
+    )
+    session.commit()
+    return tenant_to_dict(tenant)
 
 
 def create_tenant(

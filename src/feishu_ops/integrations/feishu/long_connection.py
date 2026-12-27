@@ -1,8 +1,11 @@
 import json
 import logging
+import multiprocessing
+import signal
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any
 
 import lark_oapi as lark  # type: ignore[import-untyped]
@@ -38,6 +41,23 @@ def event_to_envelope(event: P2ImMessageReceiveV1) -> EventEnvelope:
     return parse_event(payload, {})
 
 
+def _app_process_entry(
+    settings_data: dict[str, Any], app_id: str, app_secret: str, tenant_key: str | None,
+) -> None:
+    logging.basicConfig(level=logging.INFO)
+    settings = Settings(**settings_data)
+    engine = create_database_engine(settings.database_url)
+    session_factory = create_session_factory(engine)
+    try:
+        listener = LongConnectionListener(
+            settings, session_factory,
+            apps=[FeishuAppCredentials(app_id, app_secret, tenant_key, "tenant")],
+        )
+        listener._run_app(listener._default_app)  # type: ignore[arg-type]
+    finally:
+        engine.dispose()
+
+
 class LongConnectionListener:
     def __init__(
         self,
@@ -60,23 +80,96 @@ class LongConnectionListener:
         )
 
     def start(self) -> None:
-        with self.session_factory() as session:
-            apps = list_runtime_apps(session, self.settings)
-        if not apps:
-            logger.warning("no Feishu apps configured; long connection not started")
-            return
-        self._apps = apps
-        self._default_app = apps[0]
-        threads = []
-        for app in apps:
-            thread = threading.Thread(
-                target=self._run_app, args=(app,),
-                name=f"feishu-ws-{app.app_id}", daemon=False,
-            )
-            thread.start()
-            threads.append(thread)
-        for thread in threads:
-            thread.join()
+        """Run one OS process per tenant app and hot-reload DB config periodically.
+
+        The Feishu SDK uses a module-level asyncio event loop, so multiple
+        long connections cannot safely share one process. Each tenant app gets
+        its own spawned process; this manager starts/stops/restarts processes
+        when feishu_tenant_apps or tenants.status changes.
+        """
+        context = multiprocessing.get_context("spawn")
+        processes: dict[str, tuple[multiprocessing.Process, tuple[str, str | None]]] = {}
+        stop = threading.Event()
+        previous_handlers: dict[int, Any] = {}
+
+        def _request_stop(_signum: int, _frame: Any) -> None:
+            stop.set()
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with suppress(ValueError, OSError):
+                previous_handlers[sig] = signal.signal(sig, _request_stop)
+        reload_seconds = max(1.0, float(self.settings.feishu_event_reload_seconds))
+        logger.info("Feishu event listener manager started (reload=%ss)", reload_seconds)
+
+        def _stop_process(app_id: str, proc: multiprocessing.Process) -> None:
+            logger.info("Stopping Feishu connection app_id=%s", app_id)
+            if proc.is_alive():
+                proc.terminate()
+            proc.join(timeout=5)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=2)
+
+        try:
+            while not stop.is_set():
+                try:
+                    with self.session_factory() as session:
+                        desired = {
+                            app.app_id: app for app in list_runtime_apps(session, self.settings)
+                        }
+                except Exception:
+                    logger.exception("Failed to load Feishu apps; keeping current connections")
+                    desired = {
+                        app_id: FeishuAppCredentials(
+                            app_id, signature[0], signature[1], "tenant",
+                        )
+                        for app_id, (_proc, signature) in processes.items()
+                    }
+                # Stop removed apps or apps whose credentials/tenant changed.
+                for app_id, (proc, signature) in list(processes.items()):
+                    app = desired.get(app_id)
+                    new_signature = (
+                        (app.app_secret, app.tenant_key) if app is not None else None
+                    )
+                    if app is None or new_signature != signature:
+                        _stop_process(app_id, proc)
+                        processes.pop(app_id, None)
+                # Start newly added apps.
+                for app_id, app in desired.items():
+                    if app_id in processes:
+                        continue
+                    proc = context.Process(
+                        target=_app_process_entry,
+                        args=(
+                            self.settings.model_dump(), app.app_id,
+                            app.app_secret, app.tenant_key,
+                        ),
+                        name=f"feishu-ws-{app_id}",
+                        daemon=False,
+                    )
+                    proc.start()
+                    processes[app_id] = (proc, (app.app_secret, app.tenant_key))
+                    logger.info(
+                        "Started Feishu connection process app_id=%s tenant_key=%s pid=%s",
+                        app_id, app.tenant_key, proc.pid,
+                    )
+                # Reap processes that exited; next loop restarts them if still desired.
+                for app_id, (proc, _signature) in list(processes.items()):
+                    if not proc.is_alive():
+                        logger.warning(
+                            "Feishu connection process exited app_id=%s code=%s",
+                            app_id, proc.exitcode,
+                        )
+                        proc.join(timeout=1)
+                        processes.pop(app_id, None)
+                stop.wait(reload_seconds)
+        finally:
+            for app_id, (proc, _signature) in list(processes.items()):
+                _stop_process(app_id, proc)
+            processes.clear()
+            for sig, handler in previous_handlers.items():
+                with suppress(ValueError, OSError):
+                    signal.signal(sig, handler)
 
     def _run_app(self, app: FeishuAppCredentials) -> None:
         while True:

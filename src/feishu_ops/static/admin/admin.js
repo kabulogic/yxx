@@ -107,6 +107,7 @@ async function renderLogin() {
     bind_expired: '绑定链接已过期，请联系平台管理员重新生成。',
     bind_user: '绑定用户不存在或已停用。',
     unbound: '未找到对应的后台用户，请联系本公司总监或平台管理员。',
+    tenant_disabled: '该公司已停用，请联系平台管理员。',
   };
   if (params.get('error')) {
     const code = params.get('error');
@@ -231,7 +232,7 @@ async function renderPlatform() {
         <td>${t.user_count}</td>
         <td><span class="tag ${t.status === 'active' ? 'tag-green' : 'tag-orange'}">${esc(t.status)}</span></td>
         <td class="muted small">${esc(t.created_at || '')}</td>
-        <td><div class="actions">${t.director_user_id ? `<button class="btn-link" data-platform-bind="${esc(t.tenant_key)}">生成总监绑定链接</button>` : ''}<button class="btn-link" data-platform-app="${esc(t.tenant_key)}">配置飞书应用</button></div></td></tr>`).join('') : '<tr><td colspan="9"><div class="empty">还没有公司，点击右上角接入飞书自建应用</div></td></tr>'}</tbody></table>
+        <td><div class="actions">${t.director_user_id ? `<button class="btn-link" data-platform-bind="${esc(t.tenant_key)}">生成总监绑定链接</button>` : ''}<button class="btn-link" data-platform-app="${esc(t.tenant_key)}">配置飞书应用</button><button class="btn-link" data-platform-edit="${esc(t.tenant_key)}">编辑公司</button></div></td></tr>`).join('') : '<tr><td colspan="9"><div class="empty">还没有公司，点击右上角接入飞书自建应用</div></td></tr>'}</tbody></table>
     </div></div>`;
   main.querySelectorAll('[data-platform-bind]').forEach((btn) => btn.addEventListener('click', async () => {
     try {
@@ -269,10 +270,33 @@ async function renderPlatform() {
       } catch (err) { toast(err.message, 'error'); }
     });
   }));
+  main.querySelectorAll('[data-platform-edit]').forEach((btn) => btn.addEventListener('click', () => {
+    const tenant = tenants.find((t) => t.tenant_key === btn.dataset.platformEdit);
+    if (!tenant) return;
+    const mask = modal(`<h3>编辑公司</h3>
+      <form id="tenant-edit-form">
+        ${formField('公司名称', `<input id="te-name" type="text" value="${esc(tenant.name)}" />`, true)}
+        ${formField('状态', `<select id="te-status"><option value="active"${tenant.status === 'active' ? ' selected' : ''}>启用</option><option value="disabled"${tenant.status !== 'active' ? ' selected' : ''}>停用</option></select>`, true, '停用后该公司无法登录后台，机器人事件不再处理')}
+        <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
+      </form>`, true);
+    closeOn(mask, '[data-close]');
+    mask.querySelector('#tenant-edit-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await api(`/api/platform/tenants/${tenant.tenant_key}`, { method: 'PATCH', body: {
+          name: mask.querySelector('#te-name').value.trim(),
+          status: mask.querySelector('#te-status').value,
+        }});
+        mask.remove();
+        toast('公司已更新', 'success');
+        renderPlatform();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }));
   document.getElementById('register-feishu-app-btn').addEventListener('click', () => {
     const mask = modal(`<h3>接入飞书自建应用</h3>
       <form id="register-feishu-app-form">
-        <div class="alert alert-info">请先在客户公司的飞书开放平台创建企业自建应用（机器人），并开通消息、通讯录等权限，发布应用版本。建议同时开通 tenant:tenant:readonly 权限，可自动识别并校验公司。接入后需重启事件监听服务，使新应用建立长连接。</div>
+        <div class="alert alert-info">请先在客户公司的飞书开放平台创建企业自建应用（机器人），并开通消息、通讯录等权限，发布应用版本。建议同时开通 tenant:tenant:readonly 权限，可自动识别并校验公司。事件监听服务会自动发现新应用并建立长连接（默认每 10 秒检查一次）。</div>
         ${formField('App ID', '<input id="fa-app-id" type="text" placeholder="cli_xxx" />', true)}
         ${formField('App Secret', '<input id="fa-app-secret" type="text" />', true)}
         ${formField('总监姓名', '<input id="fa-director" type="text" placeholder="已有总监可留空" />')}

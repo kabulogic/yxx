@@ -34,6 +34,7 @@ from feishu_ops.admin.schemas import (
     TeamCreateRequest,
     TeamUpdateRequest,
     TenantCreateRequest,
+    TenantUpdateRequest,
     UserCreateRequest,
     UserUpdateRequest,
 )
@@ -310,6 +311,9 @@ def create_admin_router(
             return RedirectResponse("/admin/?error=oauth_user", status_code=302)
         if tenant_key != state_tenant:
             return RedirectResponse("/admin/?error=oauth_tenant", status_code=302)
+        tenant_row = session.get(TenantModel, tenant_key)
+        if tenant_row is not None and tenant_row.status != "active":
+            return RedirectResponse("/admin/?error=tenant_disabled", status_code=302)
         bind_token = state_payload.get("b")
         if isinstance(bind_token, str):
             bound = verify_payload(bind_token, secret)
@@ -396,6 +400,9 @@ def create_admin_router(
         user = session.get(UserModel, (payload.tenant_key, payload.user_id))
         if user is None or user.status != "active":
             raise HTTPException(status_code=401, detail="用户不存在或已停用")
+        tenant = session.get(TenantModel, user.tenant_key)
+        if tenant is not None and tenant.status != "active":
+            raise HTTPException(status_code=403, detail="该公司已停用")
         if user.role not in service.ADMIN_ROLES:
             raise HTTPException(status_code=403, detail="后台仅对运营总监和运营主管开放")
         token, principal = make_user_token(user)
@@ -424,6 +431,19 @@ def create_admin_router(
             tenant_key=payload.tenant_key,
             director_name=payload.director_name,
             director_open_id=payload.director_open_id,
+            platform_username=settings.admin_username,
+        )
+
+    @platform_router.patch("/tenants/{tenant_key}")
+    def platform_update_tenant(
+        tenant_key: str,
+        payload: TenantUpdateRequest,
+        session: Session = Depends(db_session),
+        _: Principal = Depends(platform_principal),
+    ) -> dict[str, Any]:
+        return service.update_tenant(
+            session, tenant_key, payload,
+            fields_set=set(payload.model_fields_set),
             platform_username=settings.admin_username,
         )
 

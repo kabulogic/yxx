@@ -448,7 +448,13 @@ class AssetRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def attach(self, batch_id: str, asset: Any) -> AssetRecord:
+    def attach(
+        self, batch_id: str, asset: Any, tenant_key: str | None = None,
+    ) -> AssetRecord:
+        if tenant_key is None:
+            tenant_key = self.session.scalar(
+                select(BatchModel.tenant_key).where(BatchModel.batch_id == batch_id)
+            )
         existing = self.session.scalar(
             select(AssetModel).where(
                 AssetModel.batch_id == batch_id,
@@ -460,6 +466,7 @@ class AssetRepository:
 
         model = AssetModel(
             batch_id=batch_id,
+            tenant_key=tenant_key,
             message_id=asset.message_id,
             resource_key=asset.resource_key,
             file_name=asset.file_name,
@@ -473,10 +480,13 @@ class AssetRepository:
         self.session.commit()
         return self._to_domain(model)
 
-    def list_by_batch(self, batch_id: str) -> list[AssetRecord]:
-        models = self.session.scalars(
-            select(AssetModel).where(AssetModel.batch_id == batch_id)
-        ).all()
+    def list_by_batch(
+        self, batch_id: str, tenant_key: str | None = None,
+    ) -> list[AssetRecord]:
+        query = select(AssetModel).where(AssetModel.batch_id == batch_id)
+        if tenant_key is not None:
+            query = query.where(AssetModel.tenant_key == tenant_key)
+        models = self.session.scalars(query).all()
         return [self._to_domain(model) for model in models]
 
     @staticmethod
@@ -508,10 +518,16 @@ class SkillRunRepository:
         status: str,
         output: dict[str, Any] | None = None,
         error: str | None = None,
+        tenant_key: str | None = None,
     ) -> None:
+        if tenant_key is None:
+            tenant_key = self.session.scalar(
+                select(BatchModel.tenant_key).where(BatchModel.batch_id == batch_id)
+            )
         self.session.add(
             SkillRunModel(
                 batch_id=batch_id,
+                tenant_key=tenant_key,
                 skill_name=skill_name,
                 skill_version=skill_version,
                 model_version=model_version,
@@ -522,16 +538,15 @@ class SkillRunRepository:
         )
         self.session.commit()
 
-    def list_by_batches(self, batch_ids: list[str]) -> list[SkillRunModel]:
+    def list_by_batches(
+        self, batch_ids: list[str], tenant_key: str | None = None,
+    ) -> list[SkillRunModel]:
         if not batch_ids:
             return []
-        return list(
-            self.session.scalars(
-                select(SkillRunModel)
-                .where(SkillRunModel.batch_id.in_(batch_ids))
-                .order_by(SkillRunModel.created_at)
-            ).all()
-        )
+        query = select(SkillRunModel).where(SkillRunModel.batch_id.in_(batch_ids))
+        if tenant_key is not None:
+            query = query.where(SkillRunModel.tenant_key == tenant_key)
+        return list(self.session.scalars(query.order_by(SkillRunModel.created_at)).all())
 
 
 class AlertRepository:
@@ -550,6 +565,10 @@ class AlertRepository:
         message_id: str | None = None,
         tenant_key: str | None = None,
     ) -> AlertModel:
+        if tenant_key is None:
+            tenant_key = self.session.scalar(
+                select(BatchModel.tenant_key).where(BatchModel.batch_id == batch_id)
+            )
         model = AlertModel(
             batch_id=batch_id,
             tenant_key=tenant_key,
@@ -565,12 +584,14 @@ class AlertRepository:
         self.session.commit()
         return model
 
-    def list_for_date(self, report_date: date) -> list[AlertModel]:
-        return list(
-            self.session.scalars(
-                select(AlertModel)
-                .join(BatchModel, BatchModel.batch_id == AlertModel.batch_id)
-                .where(BatchModel.report_date == report_date)
-                .order_by(AlertModel.created_at)
-            ).all()
+    def list_for_date(
+        self, report_date: date, tenant_key: str | None = None,
+    ) -> list[AlertModel]:
+        query = (
+            select(AlertModel)
+            .join(BatchModel, BatchModel.batch_id == AlertModel.batch_id)
+            .where(BatchModel.report_date == report_date)
         )
+        if tenant_key is not None:
+            query = query.where(AlertModel.tenant_key == tenant_key)
+        return list(self.session.scalars(query.order_by(AlertModel.created_at)).all())

@@ -58,6 +58,7 @@ class AssetModel(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     batch_id: Mapped[str] = mapped_column(String(128), index=True)
+    tenant_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     message_id: Mapped[str] = mapped_column(String(128), index=True)
     resource_key: Mapped[str] = mapped_column(String(256))
     file_name: Mapped[str] = mapped_column(String(512))
@@ -74,6 +75,7 @@ class SkillRunModel(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     batch_id: Mapped[str] = mapped_column(String(128), index=True)
+    tenant_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     skill_name: Mapped[str] = mapped_column(String(128))
     skill_version: Mapped[str] = mapped_column(String(64))
     model_version: Mapped[str | None] = mapped_column(String(128), nullable=True)

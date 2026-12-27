@@ -1,10 +1,14 @@
-import hashlib
 import time
 from dataclasses import dataclass
 
 import httpx
 
 from feishu_ops.config import Settings
+from feishu_ops.integrations.feishu.token_cache import (
+    async_get_token,
+    async_set_token,
+    token_cache_key,
+)
 
 
 class FeishuApiError(RuntimeError):
@@ -38,8 +42,7 @@ class TenantTokenProvider:
 
     @property
     def _cache_key(self) -> str:
-        secret_hash = hashlib.sha256(self.app_secret.encode("utf-8")).hexdigest()[:16]
-        return f"{self.app_id}:{secret_hash}"
+        return f"feishu:tenant_token:{token_cache_key(self.app_id, self.app_secret)}"
 
     async def get_token(self) -> str:
         now = time.monotonic()
@@ -49,6 +52,11 @@ class TenantTokenProvider:
         if shared and shared.expires_at > now:
             self._cache = shared
             return shared.token
+        cached = await async_get_token(self.settings, self._cache_key)
+        if cached:
+            self._cache = _TokenCache(token=cached, expires_at=now + 60)
+            _SHARED_TOKEN_CACHE[self._cache_key] = self._cache
+            return cached
 
         response = await self.client.post(
             "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
@@ -63,9 +71,11 @@ class TenantTokenProvider:
             raise FeishuApiError(payload.get("msg", "failed to obtain tenant access token"))
 
         expires_in = int(payload.get("expire", 7200))
+        ttl = max(expires_in - 60, 1)
         self._cache = _TokenCache(
             token=payload["tenant_access_token"],
-            expires_at=time.monotonic() + max(expires_in - 60, 1),
+            expires_at=time.monotonic() + ttl,
         )
         _SHARED_TOKEN_CACHE[self._cache_key] = self._cache
+        await async_set_token(self.settings, self._cache_key, self._cache.token, ttl)
         return self._cache.token

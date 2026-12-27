@@ -70,16 +70,16 @@
 
 已存在的公司也可以点击「配置飞书应用」更新 App ID/Secret。
 
-### 2.3 重启事件监听
+### 2.3 事件监听自动加载
 
-新接入公司的自建应用需要建立自己的长连接。当前版本需要在平台接入后重启事件监听：
+`event_listener` 会定期读取数据库中的公司应用配置（默认每 10 秒，`FEISHU_EVENT_RELOAD_SECONDS` 可调），自动：
 
-```bash
-cd /root/project/yxx
-docker compose restart event_listener
-```
+- 为新接入的公司启动新的长连接进程；
+- 停止已删除/停用公司的连接；
+- 在 App ID/Secret 变化时重启对应连接；
+- 在公司停用后停止其连接。
 
-`event_listener` 启动时会读取所有启用的公司应用，并为每个应用启动一条长连接。
+新接入公司通常无需手动重启 `event_listener`；如需立即生效可执行 `docker compose restart event_listener`。
 
 ### 2.4 绑定总监
 
@@ -154,12 +154,13 @@ FEISHU_CREDENTIAL_KEY=<Fernet 密钥>   # 加密保存各公司 App Secret，必
 - [ ] 公司 A/B 缺报、喜报发到各自运营大群；
 - [ ] 公司 A 的总监看不到公司 B 的团队/主播/告警；
 - [ ] 停用公司或飞书应用后无法登录、机器人不工作；
-- [ ] `event_listener` 日志同时出现多个 `app_id` 的长连接启动记录。
+- [ ] `event_listener` 日志同时出现多个 `app_id` 的长连接启动记录；
+- [ ] 新增/停用/修改公司应用后，`event_listener` 自动启停对应连接（无需重启）。
 
 ## 7. 注意事项
 
 - App Secret 是敏感凭据：只通过平台管理后台录入，已加密存储；不要写日志或提交 Git；
-- 新公司接入或更新应用后要重启 `event_listener`；
-- 如果公司管理员重置了 App Secret，需要在平台「配置飞书应用」更新并重启 `event_listener`；
+- 新公司接入或更新应用后，`event_listener` 会自动加载（默认 10 秒内）；
+- 如果公司管理员重置了 App Secret，需要在平台「配置飞书应用」更新；`event_listener` 会自动检测到变更并重启对应连接；
 - 如果应用没有开通 `tenant:tenant:readonly`，平台无法自动识别 `tenant_key`/公司名，需要手动填写 `tenant_key`；登录时仍会校验飞书返回的 `tenant_key`；
 - 每个公司需要自行在飞书开放平台发布应用版本；权限、事件、菜单改动后必须重新发布。

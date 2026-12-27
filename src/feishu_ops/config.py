@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     timezone: str = "Asia/Shanghai"
     feishu_event_encrypt_key: str = ""
     feishu_credential_key: str = ""
+    feishu_event_reload_seconds: float = 10.0
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/feishu_ops"
     redis_url: str = "redis://localhost:6379/0"
     object_store_bucket: str = "feishu-ops"

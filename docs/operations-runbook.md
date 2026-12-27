@@ -266,3 +266,12 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 ## 多飞书组织接入（每公司自建应用）
 
 多组织接入方案、客户公司自建应用配置、平台录入、登录/事件路由、环境变量和验证清单见 `docs/feishu-multi-tenant-self-built-apps.md`。
+
+
+## 多租户运行时说明（2026-12-27）
+
+- 事件监听 `event_listener` 会为每个公司应用启动独立进程（飞书 SDK 使用全局事件循环，不能在一个进程里并发多条连接）。
+- `event_listener` 默认每 10 秒读取一次 `feishu_tenant_apps` 与 `tenants.status`，自动启停/重启连接（`FEISHU_EVENT_RELOAD_SECONDS` 可调）。
+- 平台管理 → 公司管理支持公司改名、停用/启用；停用后该公司无法登录、机器人事件不再处理，重新启用后自动恢复。
+- 飞书 token 缓存使用 Redis 共享（键按 app_id + app_secret 哈希隔离），Redis 不可用时自动退回进程内缓存。
+- 旧 v1 表 `assets` / `skill_runs` 已补 `tenant_key`，写入时按批次自动带公司字段。

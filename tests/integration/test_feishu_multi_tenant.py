@@ -19,6 +19,7 @@ from feishu_ops.integrations.feishu.apps import (
     decrypt_app_secret,
     encrypt_app_secret,
     list_login_tenants,
+    list_runtime_apps,
     resolve_tenant_app,
 )
 from feishu_ops.integrations.feishu.auth import TenantTokenProvider
@@ -174,6 +175,8 @@ def test_tenant_app_resolution_prefers_tenant_and_restricts_global_fallback(tmp_
             resolve_tenant_app(session, "org-c", app_settings)
         login = list_login_tenants(session, app_settings)
         assert {item["tenant_key"] for item in login} == {"org-b"}
+        runtime = list_runtime_apps(session, app_settings)
+        assert [item.app_id for item in runtime] == ["cli_b"]
 
         session.get(FeishuTenantAppModel, "org-b").status = "disabled"
         session.commit()
@@ -373,3 +376,59 @@ async def test_oauth_authorize_uses_selected_tenant_app(tmp_path, monkeypatch) -
         assert callback.headers["location"] == "/admin/?error=oauth_tenant"
         me = await other.get("/api/auth/me")
         assert me.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_platform_rename_and_disable_tenant(tmp_path, monkeypatch) -> None:
+    factory = session_factory(tmp_path / "tenant-lifecycle.db")
+    app_settings = settings()
+    app = create_app(app_settings, admin_session_factory=factory)
+    transport = httpx.ASGITransport(app=app)
+    monkeypatch.setattr(
+        service, "validate_feishu_app",
+        lambda _settings, _app_id, _secret: {"tenant_key": "org-real", "name": "真实公司"},
+    )
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as platform:
+        csrf = await login_platform(platform)
+        created = await platform.post(
+            "/api/platform/feishu-apps", headers=auth_headers(csrf),
+            json={"app_id": "cli_real", "app_secret": "secret-real", "director_name": "真实总监"},
+        )
+        assert created.status_code == 200, created.text
+        director_id = created.json()["director"]["user_id"]
+        updated = await platform.patch(
+            "/api/platform/tenants/org-real", headers=auth_headers(csrf),
+            json={"name": "改名后的公司", "status": "disabled"},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["name"] == "改名后的公司"
+        assert updated.json()["status"] == "disabled"
+        invalid = await platform.patch(
+            "/api/platform/tenants/org-real", headers=auth_headers(csrf),
+            json={"status": "unknown"},
+        )
+        assert invalid.status_code == 400
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as public:
+        config = await public.get("/api/auth/config")
+        assert config.status_code == 200
+        assert config.json()["feishu_tenants"] == []
+        login = await public.post(
+            "/api/auth/dev-login",
+            json={"tenant_key": "org-real", "user_id": director_id},
+        )
+        assert login.status_code == 403
+        assert "停用" in login.json()["detail"]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as platform:
+        csrf = await login_platform(platform)
+        enabled = await platform.patch(
+            "/api/platform/tenants/org-real", headers=auth_headers(csrf),
+            json={"status": "active"},
+        )
+        assert enabled.status_code == 200
+        assert enabled.json()["status"] == "active"
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as public:
+        config = await public.get("/api/auth/config")
+        assert [item["tenant_key"] for item in config.json()["feishu_tenants"]] == ["org-real"]
