@@ -19,7 +19,7 @@
 - 每家公司对应一个 `tenant_key` 和一个自建应用；
 - 平台在 `feishu_tenant_apps` 表保存 `tenant_key → app_id / app_secret（加密）`；
 - 每家公司独立配置通知群、用户、团队、主播、权限和业务数据；
-- 全局环境变量中的旧应用仍可兼容当前主公司（见第 4 节）。
+- 当前主公司也已迁移为平台中的公司专属应用记录。
 
 ## 2. 新客户公司接入步骤
 
@@ -114,27 +114,26 @@ docker compose restart event_listener
 
 - 缺报提醒、扶持周期提醒、喜报等按团队所属公司分别构造 FeishuClient；
 - 通知群从各公司 `notification_settings` 读取；
-- 不再让新公司使用旧公司的全局运营群（`FEISHU_MANAGEMENT_CHAT_ID` 只作为主公司/旧部署兼容）。
+- 各公司通知群只读取本公司 `notification_settings`，没有全局环境变量回退。
 
 ## 4. 环境变量
 
-新增/修改：
+全局默认飞书应用已移除，每家公司必须在平台配置自己的飞书应用。环境变量只保留：
 
 ```text
-FEISHU_GLOBAL_APP_TENANT_KEY=18467755661f1cbb   # 旧全局 FEISHU_APP_ID 所属公司
-FEISHU_CREDENTIAL_KEY=<Fernet 密钥>              # 加密保存各公司 App Secret，必须固定
+FEISHU_CREDENTIAL_KEY=<Fernet 密钥>   # 加密保存各公司 App Secret，必须固定
 ```
 
 说明：
 
-- `FEISHU_GLOBAL_APP_TENANT_KEY`：现有 118 上的旧全局应用所属公司；设置后全局应用只服务这个 `tenant_key`，其他公司必须使用自己的应用配置；
 - `FEISHU_CREDENTIAL_KEY`：用于加密 `feishu_tenant_apps.app_secret_encrypted`；生成后不要随意更换，否则已保存的应用密钥无法解密；
 - 生成 Fernet 密钥：
   ```bash
   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
   ```
-- 旧配置 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 仍保留，作为主公司（`FEISHU_GLOBAL_APP_TENANT_KEY`）的兼容应用；
-- 各公司自己的通知群在后台【通知设置】配置，不再依赖全局 `FEISHU_MANAGEMENT_CHAT_ID`。
+- `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_GLOBAL_APP_TENANT_KEY` / `FEISHU_MANAGEMENT_CHAT_ID` 已废弃，不再参与登录、机器人、事件和通知；
+- 各公司自己的通知群在后台【通知设置】配置，没有全局回退；
+- 现有主公司已迁移为 `feishu_tenant_apps` 中的一条公司专属应用记录。
 
 ## 5. 数据库
 

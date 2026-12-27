@@ -57,15 +57,9 @@ class DailyOperationsReport:
         return sent
 
     def _targets(self) -> list[tuple[str, str]]:
-        targets: list[tuple[str, str]] = []
-        if self.settings.feishu_management_chat_id:
-            targets.append(("chat_id", self.settings.feishu_management_chat_id))
-        targets.extend(
-            ("open_id", item.strip())
-            for item in self.settings.feishu_boss_open_ids.split(",")
-            if item.strip()
-        )
-        return targets
+        # Legacy v1 daily report is no longer scheduled; global boss targets
+        # were removed with the global default Feishu app.
+        return []
 
     @staticmethod
     def _prompt(report_date: date, batches: list[Any], runs: list[Any]) -> str:

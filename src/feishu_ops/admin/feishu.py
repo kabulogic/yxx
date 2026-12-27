@@ -25,8 +25,8 @@ class FeishuAdminClient:
         app_secret: str | None = None,
     ) -> None:
         self.settings = settings
-        self.app_id = app_id if app_id is not None else settings.feishu_app_id
-        self.app_secret = app_secret if app_secret is not None else settings.feishu_app_secret
+        self.app_id = app_id or ""
+        self.app_secret = app_secret or ""
         self._client = httpx.Client(
             base_url=FEISHU_BASE_URL,
             timeout=timeout,

@@ -225,7 +225,7 @@ async function renderPlatform() {
       <table><thead><tr><th>公司</th><th>tenant_key</th><th>飞书应用</th><th>总监</th><th>总监飞书</th><th>用户数</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
       <tbody>${tenants.length ? tenants.map((t) => `<tr>
         <td>${esc(t.name)}</td><td class="mono">${esc(t.tenant_key)}</td>
-        <td>${t.feishu_app ? `<div class="mono small">${esc(t.feishu_app.app_id)}</div><span class="tag ${t.feishu_app.status === 'active' ? 'tag-green' : 'tag-orange'}">${t.feishu_app.source === 'global' ? '全局默认应用' : '公司自建应用'}</span>` : '<span class="tag tag-orange">未配置</span>'}</td>
+        <td>${t.feishu_app ? `<div class="mono small">${esc(t.feishu_app.app_id)}</div><span class="tag ${t.feishu_app.status === 'active' ? 'tag-green' : 'tag-orange'}">公司自建应用</span>` : '<span class="tag tag-orange">未配置</span>'}</td>
         <td>${esc(t.director_name || '—')}</td>
         <td>${t.director_bound ? '<span class="tag tag-green">已绑定</span>' : '<span class="tag tag-orange">未绑定</span>'}</td>
         <td>${t.user_count}</td>

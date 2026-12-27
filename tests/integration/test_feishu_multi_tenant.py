@@ -152,10 +152,7 @@ async def test_platform_registers_feishu_app_and_login_tenant(tmp_path, monkeypa
 
 def test_tenant_app_resolution_prefers_tenant_and_restricts_global_fallback(tmp_path) -> None:
     factory = session_factory(tmp_path / "resolve.db")
-    app_settings = settings(
-        feishu_app_id="cli_global", feishu_app_secret="secret-global",
-        feishu_global_app_tenant_key="org-a",
-    )
+    app_settings = settings()
     with factory() as session:
         session.add_all([
             TenantModel(tenant_key="org-a", name="A公司", status="active"),
@@ -168,15 +165,15 @@ def test_tenant_app_resolution_prefers_tenant_and_restricts_global_fallback(tmp_
             status="active",
         ))
         session.commit()
-        creds_a = resolve_tenant_app(session, "org-a", app_settings)
-        assert creds_a.app_id == "cli_global" and creds_a.source == "global"
+        with pytest.raises(FeishuAppError):
+            resolve_tenant_app(session, "org-a", app_settings)
         creds_b = resolve_tenant_app(session, "org-b", app_settings)
         assert creds_b.app_id == "cli_b" and creds_b.app_secret == "secret-b"
         assert creds_b.source == "tenant"
         with pytest.raises(FeishuAppError):
             resolve_tenant_app(session, "org-c", app_settings)
         login = list_login_tenants(session, app_settings)
-        assert {item["tenant_key"] for item in login} == {"org-a", "org-b"}
+        assert {item["tenant_key"] for item in login} == {"org-b"}
 
         session.get(FeishuTenantAppModel, "org-b").status = "disabled"
         session.commit()
@@ -216,7 +213,7 @@ async def test_token_provider_and_admin_client_use_explicit_app_credentials() ->
 
 def test_long_connection_rejects_events_from_another_tenant(tmp_path) -> None:
     factory = session_factory(tmp_path / "ws.db")
-    app_settings = settings(feishu_app_id="app-1")
+    app_settings = settings()
     apps = [
         FeishuAppCredentials("app-1", "secret-1", "tenant-a", "tenant"),
         FeishuAppCredentials("app-2", "secret-2", "tenant-b", "tenant"),

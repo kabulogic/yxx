@@ -16,7 +16,7 @@ _FALLBACK_SECRET = secrets.token_urlsafe(32)
 
 
 def session_secret(settings: Settings) -> str:
-    return settings.admin_session_secret or settings.feishu_app_secret or _FALLBACK_SECRET
+    return settings.admin_session_secret or _FALLBACK_SECRET
 
 
 def _b64encode(value: bytes) -> str:

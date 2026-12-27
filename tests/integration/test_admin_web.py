@@ -1004,9 +1004,7 @@ async def test_anchor_batch_import_excel_and_images(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_notification_settings_configured_by_director_only(tmp_path, monkeypatch) -> None:
-    from types import SimpleNamespace
-
+async def test_notification_settings_configured_by_director_only(tmp_path) -> None:
     from feishu_ops.application.notification_settings import resolve_management_chat_id
 
     factory = session_factory(tmp_path / "notify.db")
@@ -1094,12 +1092,8 @@ async def test_notification_settings_configured_by_director_only(tmp_path, monke
 
     with factory() as session:
         assert resolve_management_chat_id(session, "tenant-n") == "oc_notify_group"
-        monkeypatch.setattr(
-            "feishu_ops.application.notification_settings.get_settings",
-            lambda: SimpleNamespace(feishu_management_chat_id="oc_env_group"),
-        )
-        assert resolve_management_chat_id(session, "tenant-n") == "oc_notify_group"
-        assert resolve_management_chat_id(session, "tenant-other") == "oc_env_group"
+        # No global env fallback: a company without its own setting has no chat.
+        assert resolve_management_chat_id(session, "tenant-other") is None
 
 
 @pytest.mark.asyncio

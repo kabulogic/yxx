@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from typing import Any
 
+from feishu_ops.application.notification_settings import resolve_management_chat_id
 from feishu_ops.config import Settings
 from feishu_ops.delivery.cards import render_management_alert_card
 from feishu_ops.domain.models import Batch
@@ -33,12 +34,14 @@ class AlertRouter:
             owner_open_id = self._owner_open_id(batch, candidate)
             payload = dict(candidate)
             message_id: str | None = None
-            if self.settings.feishu_management_chat_id:
+            with self.session_factory() as session:
+                management_chat_id = resolve_management_chat_id(session, batch.tenant_key)
+            if management_chat_id:
                 card = render_management_alert_card(skill_name, payload, owner_open_id)
                 try:
                     message_id = await self.feishu_client.send_message(
                         "chat_id",
-                        self.settings.feishu_management_chat_id,
+                        management_chat_id,
                         card,
                     )
                     sent_count += 1
@@ -51,9 +54,10 @@ class AlertRouter:
                     subject_id=self._string_or_none(payload.get("subject_id")),
                     risk_level=str(payload.get("risk_level") or "high"),
                     owner_open_id=owner_open_id,
-                    management_chat_id=self.settings.feishu_management_chat_id or None,
+                    management_chat_id=management_chat_id,
                     payload=payload,
                     message_id=message_id,
+                    tenant_key=batch.tenant_key,
                 )
         return sent_count
 

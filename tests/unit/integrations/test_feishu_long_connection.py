@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 
 from feishu_ops.config import Settings
 from feishu_ops.delivery.pi_cards import team_upload_form
+from feishu_ops.integrations.feishu.apps import FeishuAppCredentials
 from feishu_ops.integrations.feishu.long_connection import LongConnectionListener, event_to_envelope
 from feishu_ops.persistence.models import Base, PiConversationModel, PiTeamModel
 from feishu_ops.persistence.repositories import OperatorPermissionRepository
@@ -49,7 +50,10 @@ def test_long_connection_event_is_converted_to_event_envelope() -> None:
 
 
 def test_upload_menu_enqueues_form_for_clicking_user() -> None:
-    listener = LongConnectionListener(Settings(feishu_app_id="app-1"), sessionmaker())
+    listener = LongConnectionListener(
+        Settings(), sessionmaker(),
+        apps=[FeishuAppCredentials("app-1", "secret-1", None, "tenant")],
+    )
     click = P2ApplicationBotMenuV6({
         "header": {"app_id": "app-1", "tenant_key": "tenant-1", "event_id": "menu-1"},
         "event": {"event_key": "upload_materials", "operator": {"operator_id": {"open_id": "ou-1"}}},
@@ -70,7 +74,10 @@ def test_upload_team_form_saves_scoped_team_and_updates_original_card() -> None:
         permissions.grant("tenant-1", "ou-1", "operator", "artifact", ["analyze"], ["t1"])
         permissions.grant("tenant-1", "ou-1", "operator", "screenshots", ["write"], ["t1"])
 
-    listener = LongConnectionListener(Settings(feishu_app_id="app-1"), sessions)
+    listener = LongConnectionListener(
+        Settings(), sessions,
+        apps=[FeishuAppCredentials("app-1", "secret-1", None, "tenant")],
+    )
     fields = team_upload_form("ou-1")["body"]["elements"][-1]["elements"]
     action = fields[1]["value"]
 

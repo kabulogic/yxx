@@ -50,14 +50,8 @@ class LongConnectionListener:
         self.settings = settings
         self.session_factory = session_factory
         self.event_enqueue = event_enqueue or self._enqueue_event
-        default_app = FeishuAppCredentials(
-            app_id=settings.feishu_app_id,
-            app_secret=settings.feishu_app_secret,
-            tenant_key=None,
-            source="global",
-        )
-        self._apps = apps or [default_app]
-        self._default_app = self._apps[0]
+        self._apps = list(apps or [])
+        self._default_app = self._apps[0] if self._apps else None
 
     @staticmethod
     def _app_matches(app: FeishuAppCredentials, app_id: str, tenant_key: str) -> bool:
@@ -119,6 +113,8 @@ class LongConnectionListener:
         self, event: P2ImMessageReceiveV1, *, app: FeishuAppCredentials | None = None,
     ) -> None:
         current = app or self._default_app
+        if current is None:
+            return
         envelope = event_to_envelope(event)
         if not self._app_matches(current, envelope.app_id, envelope.tenant_key):
             logger.warning(
@@ -136,6 +132,8 @@ class LongConnectionListener:
         self, data: P2ApplicationBotMenuV6, *, app: FeishuAppCredentials | None = None,
     ) -> None:
         current = app or self._default_app
+        if current is None:
+            return
         header, event = data.header, data.event
         if (
             not header or not header.tenant_key or not header.event_id or not event
@@ -153,6 +151,8 @@ class LongConnectionListener:
         self, data: P2CardActionTrigger, *, app: FeishuAppCredentials | None = None,
     ) -> P2CardActionTriggerResponse:
         current = app or self._default_app
+        if current is None:
+            return P2CardActionTriggerResponse()
         header, event = data.header, data.event
         if (
             not header or not header.tenant_key or not header.event_id or not event

@@ -33,8 +33,8 @@ class TenantTokenProvider:
         self.settings = settings
         self.client = client or httpx.AsyncClient(base_url="https://open.feishu.cn")
         self._cache: _TokenCache | None = None
-        self.app_id = app_id if app_id is not None else settings.feishu_app_id
-        self.app_secret = app_secret if app_secret is not None else settings.feishu_app_secret
+        self.app_id = app_id or ""
+        self.app_secret = app_secret or ""
 
     @property
     def _cache_key(self) -> str:

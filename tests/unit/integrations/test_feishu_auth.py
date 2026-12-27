@@ -20,8 +20,7 @@ async def test_tenant_token_provider_caches_token_until_expiry() -> None:
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     provider = TenantTokenProvider(
-        Settings(feishu_app_id="app-1", feishu_app_secret="secret-1"),
-        client=client,
+        Settings(), client=client, app_id="app-1", app_secret="secret-1",
     )
 
     first = await provider.get_token()

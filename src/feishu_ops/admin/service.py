@@ -39,7 +39,6 @@ from feishu_ops.admin.schemas import (
     UserUpdateRequest,
 )
 from feishu_ops.admin.security import sign_payload
-from feishu_ops.application.notification_settings import global_chat_fallback_allowed
 from feishu_ops.application.pi_business import (
     ARTIFACT_LABELS,
     GROUP_LABELS,
@@ -49,7 +48,6 @@ from feishu_ops.config import Settings, get_settings
 from feishu_ops.integrations.feishu.apps import (
     decrypt_app_secret,
     encrypt_app_secret,
-    global_app_tenant_key,
     validate_feishu_app,
 )
 from feishu_ops.persistence.models import (
@@ -454,21 +452,10 @@ def list_tenants(session: Session, settings: Settings | None = None) -> list[dic
             director_bound=bool(director and director.feishu_open_id),
         )
         app_row = session.get(FeishuTenantAppModel, tenant.tenant_key)
-        if app_row is not None:
-            item["feishu_app"] = {
-                "app_id": app_row.app_id, "status": app_row.status, "source": "tenant",
-            }
-        else:
-            owner = global_app_tenant_key(settings)
-            if (
-                settings.feishu_app_id and settings.feishu_app_secret
-                and (not owner or owner == tenant.tenant_key)
-            ):
-                item["feishu_app"] = {
-                    "app_id": settings.feishu_app_id, "status": "active", "source": "global",
-                }
-            else:
-                item["feishu_app"] = None
+        item["feishu_app"] = (
+            {"app_id": app_row.app_id, "status": app_row.status, "source": "tenant"}
+            if app_row is not None else None
+        )
         result.append(item)
     return result
 
@@ -605,9 +592,6 @@ def save_tenant_feishu_app(
     if secret is None:
         if existing is not None and existing.app_id == app_id:
             secret = decrypt_app_secret(settings, existing.app_secret_encrypted)
-        elif app_id == settings.feishu_app_id and settings.feishu_app_secret:
-            # Migrating the legacy global app into a tenant-specific row.
-            secret = settings.feishu_app_secret
         else:
             _fail(400, "首次配置或更换 App ID 时需要填写 App Secret")
     other = session.scalars(
@@ -2923,10 +2907,6 @@ def import_anchor_files(
 def notification_settings_view(session: Session, tenant_key: str) -> dict[str, Any]:
     row = session.get(NotificationSettingModel, tenant_key)
     database_chat = row.management_chat_id if row is not None else None
-    env_chat = (
-        get_settings().feishu_management_chat_id or None
-        if global_chat_fallback_allowed(tenant_key) else None
-    )
     threshold = (
         int(row.celebration_threshold)
         if row is not None and row.celebration_threshold is not None
@@ -2938,11 +2918,6 @@ def notification_settings_view(session: Session, tenant_key: str) -> dict[str, A
             "chat_name": row.management_chat_name if row is not None else None,
             "celebration_threshold": threshold,
             "source": "database",
-        }
-    if env_chat:
-        return {
-            "chat_id": env_chat, "chat_name": None,
-            "celebration_threshold": threshold, "source": "env",
         }
     return {
         "chat_id": None, "chat_name": None,

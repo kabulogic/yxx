@@ -58,7 +58,15 @@ def test_text_messages_keep_team_selection_and_chat_separate(
             replies.append((receive_id_type, receive_id, content, msg_type))
             return "reply-1"
 
+    from feishu_ops.integrations.feishu.apps import FeishuAppCredentials
+
     monkeypatch.setattr(tasks, "get_settings", Settings)
+    monkeypatch.setattr(
+        tasks, "resolve_tenant_app",
+        lambda session, tenant_key, settings: FeishuAppCredentials(
+            "app-1", "secret-1", tenant_key, "tenant",
+        ),
+    )
     monkeypatch.setattr(tasks, "create_database_engine", lambda _: engine)
     monkeypatch.setattr(tasks, "create_session_factory", lambda _: sessions)
     monkeypatch.setattr(tasks, "PiAgentClient", PiClient)
