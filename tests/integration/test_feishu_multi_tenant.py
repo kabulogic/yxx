@@ -432,3 +432,11 @@ async def test_platform_rename_and_disable_tenant(tmp_path, monkeypatch) -> None
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as public:
         config = await public.get("/api/auth/config")
         assert [item["tenant_key"] for item in config.json()["feishu_tenants"]] == ["org-real"]
+
+
+def test_app_id_and_secret_normalization() -> None:
+    from feishu_ops.integrations.feishu.apps import normalize_app_id, normalize_app_secret
+
+    assert normalize_app_id("app id cli_aba8e4c73d389cf7") == "cli_aba8e4c73d389cf7"
+    assert normalize_app_id("  cli_abc123  ") == "cli_abc123"
+    assert normalize_app_secret("  secret value  ") == "secretvalue"

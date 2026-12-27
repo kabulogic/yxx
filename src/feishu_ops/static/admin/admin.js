@@ -252,8 +252,8 @@ async function renderPlatform() {
     const mask = modal(`<h3>配置飞书应用：${esc(tenant.name)}</h3>
       <form id="tenant-app-form">
         <div class="alert alert-info">填写该公司的企业自建应用凭据（App ID / App Secret）。应用必须属于 tenant_key <span class="mono">${esc(tenant.tenant_key)}</span>。首次配置或更换 App ID 必须填写 App Secret；只改其他信息可留空保持原密钥。</div>
-        ${formField('App ID', `<input id="ta-app-id" type="text" value="${esc(currentApp ? currentApp.app_id : '')}" placeholder="cli_xxx" />`, true)}
-        ${formField('App Secret', '<input id="ta-app-secret" type="text" placeholder="留空则保持原密钥" />', !currentApp)}
+        ${formField('App ID', `<input id="ta-app-id" type="text" value="${esc(currentApp ? currentApp.app_id : '')}" placeholder="只填 cli_ 开头的 App ID" />`, true, '只填写 App ID 本身，例如 cli_xxxxxxxx')}
+        ${formField('App Secret', '<input id="ta-app-secret" type="password" autocomplete="new-password" placeholder="留空则保持原密钥" />', !currentApp)}
         <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
       </form>`, true);
     closeOn(mask, '[data-close]');
@@ -297,8 +297,8 @@ async function renderPlatform() {
     const mask = modal(`<h3>接入飞书自建应用</h3>
       <form id="register-feishu-app-form">
         <div class="alert alert-info">请先在客户公司的飞书开放平台创建企业自建应用（机器人），并开通消息、通讯录等权限，发布应用版本。建议同时开通 tenant:tenant:readonly 权限，可自动识别并校验公司。事件监听服务会自动发现新应用并建立长连接（默认每 10 秒检查一次）。</div>
-        ${formField('App ID', '<input id="fa-app-id" type="text" placeholder="cli_xxx" />', true)}
-        ${formField('App Secret', '<input id="fa-app-secret" type="text" />', true)}
+        ${formField('App ID', '<input id="fa-app-id" type="text" placeholder="只填 cli_ 开头的 App ID，不要带 app id 前缀" />', true, '只填写 App ID 本身，例如 cli_xxxxxxxx')}
+        ${formField('App Secret', '<input id="fa-app-secret" type="password" autocomplete="new-password" />', true)}
         ${formField('总监姓名', '<input id="fa-director" type="text" placeholder="已有总监可留空" />')}
         ${formField('公司名称', '<input id="fa-name" type="text" placeholder="可选，默认取飞书企业名称" />')}
         ${formField('tenant_key', '<input id="fa-tenant" type="text" placeholder="可选；应用已开通 tenant:tenant:readonly 时可留空" />', false, '应用已开通 tenant:tenant:readonly 时可留空，自动识别公司')}

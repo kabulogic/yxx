@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -115,6 +116,24 @@ def list_runtime_apps(session: Session, settings: Settings) -> list[FeishuAppCre
             source="tenant",
         ))
     return apps
+
+
+_APP_ID_PATTERN = re.compile(r"cli_[A-Za-z0-9]+")
+
+
+def normalize_app_id(value: str) -> str:
+    """Extract a Feishu App ID from pasted text such as 'app id cli_xxx'."""
+    text = (value or "").strip().strip("\"'")
+    match = _APP_ID_PATTERN.search(text)
+    if match:
+        return match.group(0)
+    return text
+
+
+def normalize_app_secret(value: str) -> str:
+    """Trim surrounding whitespace/quotes and accidental internal spaces."""
+    text = (value or "").strip().strip("\"'")
+    return "".join(text.split())
 
 
 def validate_feishu_app(settings: Settings, app_id: str, app_secret: str) -> dict[str, Any]:

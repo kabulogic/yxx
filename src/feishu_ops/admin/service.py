@@ -49,6 +49,8 @@ from feishu_ops.config import Settings, get_settings
 from feishu_ops.integrations.feishu.apps import (
     decrypt_app_secret,
     encrypt_app_secret,
+    normalize_app_id,
+    normalize_app_secret,
     validate_feishu_app,
 )
 from feishu_ops.persistence.models import (
@@ -468,10 +470,12 @@ def register_feishu_app(
     platform_username: str | None = None,
 ) -> dict[str, Any]:
     """Register a company's own Feishu self-built app and create/bind the company."""
-    app_id = payload.app_id.strip()
-    app_secret = payload.app_secret.strip()
+    app_id = normalize_app_id(payload.app_id)
+    app_secret = normalize_app_secret(payload.app_secret)
     if not app_id or not app_secret:
         _fail(400, "请填写 App ID 和 App Secret")
+    if not app_id.startswith("cli_"):
+        _fail(400, "App ID 格式不正确：请只填写以 cli_ 开头的 App ID，不要包含“app id”等文字")
     try:
         info = validate_feishu_app(settings, app_id, app_secret)
     except Exception as exc:  # noqa: BLE001 - external API boundary
@@ -586,10 +590,12 @@ def save_tenant_feishu_app(
     """Update an existing company's Feishu app credentials."""
     tenant = _tenant_or_404(session, tenant_key)
     existing = session.get(FeishuTenantAppModel, tenant_key)
-    app_id = payload.app_id.strip()
+    app_id = normalize_app_id(payload.app_id)
     if not app_id:
         _fail(400, "请填写 App ID")
-    secret = (payload.app_secret or "").strip() or None
+    if not app_id.startswith("cli_"):
+        _fail(400, "App ID 格式不正确：请只填写以 cli_ 开头的 App ID，不要包含“app id”等文字")
+    secret = normalize_app_secret(payload.app_secret or "") or None
     if secret is None:
         if existing is not None and existing.app_id == app_id:
             secret = decrypt_app_secret(settings, existing.app_secret_encrypted)
