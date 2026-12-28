@@ -286,3 +286,10 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 - 模板中未来日期或空行若只有 0 且没有备注，不会作为业务日期；`artifact.business_date` 取最后一个有效业绩日期，避免「12月26日数据却归档到12月31日」。
 - CSV 路径也会把 canonical 行写入 `performance_daily_summary.total_wave`。
 - 相关任务：`feishu_ops.confirm_performance_import`；卡片动作：`confirm_performance_import`。
+
+
+## 喜报触发与上传人权限（2026-12-28）
+
+- 喜报是否生成只看当天总音浪是否超过公司阈值，不再依赖上传人的数据查看/分析权限。
+- 上传人没有对应数据组的 read/send 权限时：分析卡片不会发给他，但超过阈值的喜报仍会发到公司运营大群。
+- 喜报发送到通知设置里配置的运营大群；未配置群时才回退到上传人私聊。

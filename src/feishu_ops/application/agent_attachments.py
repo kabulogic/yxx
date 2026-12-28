@@ -684,36 +684,47 @@ class AgentAttachmentService:
         try:
             auth.require(context, group, "read")
             auth.require(context, group, "send")
+            can_analyze = True
         except ToolAuthorizationError:
-            return "已归档业务数据。当前权限仅支持本次归档。", []
+            can_analyze = False
         threshold = resolve_celebration_threshold(session, context.tenant_key)
-        analysis = business_result(
-            session, team, artifact, celebration_threshold=threshold,
-        )
         queued: list[str] = []
         celebration_waves: float | None = None
-        if analysis is not None:
-            skill, result, signature = analysis
-            key = delivery_id(context.tenant_key, team.team_id, context.operator_id, skill,
-                              artifact.business_date, signature)
-            existing = session.get(PiDeliveryModel, key)
-            if existing is not None and not existing.message_id:
-                existing.payload = {**existing.payload, "result": result}
-            elif existing is not None and existing.payload.get("result") != result:
-                key = delivery_id(key, json.dumps(result, sort_keys=True, ensure_ascii=False))
+        analysis: tuple[str, dict[str, Any], str] | None = None
+        if can_analyze:
+            analysis = business_result(
+                session, team, artifact, celebration_threshold=threshold,
+            )
+            if analysis is not None:
+                skill, result, signature = analysis
+                key = delivery_id(context.tenant_key, team.team_id, context.operator_id, skill,
+                                  artifact.business_date, signature)
                 existing = session.get(PiDeliveryModel, key)
-            if existing is None:
-                session.add(PiDeliveryModel(
-                    delivery_id=key, tenant_key=context.tenant_key, team_id=team.team_id,
-                    business_date=artifact.business_date, kind=skill,
-                    payload={"result": result, "team": team.name, "recipient": context.operator_id,
-                             "dataset": group},
-                ))
-                queued.append(key)
-            elif not existing.message_id:
-                queued.append(key)
-            if result.get("celebration_required"):
-                celebration_waves = float(result["daily_sound_waves"])
+                if existing is not None and not existing.message_id:
+                    existing.payload = {**existing.payload, "result": result}
+                elif existing is not None and existing.payload.get("result") != result:
+                    key = delivery_id(key, json.dumps(result, sort_keys=True, ensure_ascii=False))
+                    existing = session.get(PiDeliveryModel, key)
+                if existing is None:
+                    session.add(PiDeliveryModel(
+                        delivery_id=key, tenant_key=context.tenant_key, team_id=team.team_id,
+                        business_date=artifact.business_date, kind=skill,
+                        payload={"result": result, "team": team.name,
+                                 "recipient": context.operator_id, "dataset": group},
+                    ))
+                    queued.append(key)
+                elif not existing.message_id:
+                    queued.append(key)
+                if result.get("celebration_required"):
+                    celebration_waves = float(result["daily_sound_waves"])
+        elif artifact.artifact_type in PERFORMANCE:
+            # 喜报只依赖数据是否超过阈值，不依赖上传人的查看/分析权限。
+            # 这里只计算当日总音浪，不把分析卡片排入待发送队列。
+            result_only = business_result(
+                session, team, artifact, celebration_threshold=threshold,
+            )
+            if result_only is not None and result_only[1].get("celebration_required"):
+                celebration_waves = float(result_only[1]["daily_sound_waves"])
         if (
             celebration_waves is None
             and artifact.artifact_type == SESSIONS
@@ -747,27 +758,30 @@ class AgentAttachmentService:
                     "recipient": context.operator_id, "dataset": group,
                 }
                 queued.append(celebration_key)
-        for skill, result, signature in operations_results(session, team, artifact):
-            op_key = delivery_id(
-                context.tenant_key, team.team_id, context.operator_id, skill,
-                artifact.business_date, signature,
-            )
-            op_existing = session.get(PiDeliveryModel, op_key)
-            if op_existing is not None and not op_existing.message_id:
-                op_existing.payload = {**op_existing.payload, "result": result}
-            elif op_existing is not None and op_existing.payload.get("result") != result:
-                op_key = delivery_id(op_key, json.dumps(result, sort_keys=True, ensure_ascii=False))
+        if can_analyze:
+            for skill, result, signature in operations_results(session, team, artifact):
+                op_key = delivery_id(
+                    context.tenant_key, team.team_id, context.operator_id, skill,
+                    artifact.business_date, signature,
+                )
                 op_existing = session.get(PiDeliveryModel, op_key)
-            if op_existing is None:
-                session.add(PiDeliveryModel(
-                    delivery_id=op_key, tenant_key=context.tenant_key, team_id=team.team_id,
-                    business_date=artifact.business_date, kind=skill,
-                    payload={"result": result, "team": team.name, "recipient": context.operator_id,
-                             "dataset": group},
-                ))
-                queued.append(op_key)
-            elif not op_existing.message_id:
-                queued.append(op_key)
+                if op_existing is not None and not op_existing.message_id:
+                    op_existing.payload = {**op_existing.payload, "result": result}
+                elif op_existing is not None and op_existing.payload.get("result") != result:
+                    op_key = delivery_id(op_key, json.dumps(result, sort_keys=True, ensure_ascii=False))
+                    op_existing = session.get(PiDeliveryModel, op_key)
+                if op_existing is None:
+                    session.add(PiDeliveryModel(
+                        delivery_id=op_key, tenant_key=context.tenant_key, team_id=team.team_id,
+                        business_date=artifact.business_date, kind=skill,
+                        payload={"result": result, "team": team.name,
+                                 "recipient": context.operator_id, "dataset": group},
+                    ))
+                    queued.append(op_key)
+                elif not op_existing.message_id:
+                    queued.append(op_key)
+        if not can_analyze and not queued:
+            return "已归档业务数据。当前权限仅支持本次归档。", []
         if not queued and analysis is None and artifact.artifact_type in {TRAFFIC, ENGAGEMENT}:
             return "已归档业务数据。补齐同场流量明细和点赞打赏截图后会自动研判。", []
         return None, queued
@@ -865,7 +879,7 @@ class AgentAttachmentService:
                 recipient = row.payload["recipient"]
                 if not event.operator_id or recipient != event.operator_id:
                     continue
-                if row.kind != "performance_preview":
+                if row.kind not in {"performance_preview", "celebration"}:
                     context = ToolContext(row.tenant_key, event.operator_id, request["run_id"], row.team_id)
                     try:
                         auth = ToolAuthorization.from_session(session)

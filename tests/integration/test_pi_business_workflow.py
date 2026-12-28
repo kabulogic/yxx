@@ -549,3 +549,70 @@ async def test_session_list_celebration_uses_configured_threshold(tmp_path) -> N
     pi.recognitions["sessions.csv"] = SESSION_RECOGNITION
     await service.handle(event(10, {"file_key": "sessions.csv", "file_name": "sessions.csv"}, "file"))
     assert not feishu.images
+
+
+async def test_performance_celebration_does_not_depend_on_uploader_read_permission(tmp_path) -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions() as session:
+        session.add(PiTeamModel(tenant_key="tenant-1", team_id="t1", name="星光团"))
+        session.add(NotificationSettingModel(
+            tenant_key="tenant-1", management_chat_id="oc-big-group",
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        ))
+        session.commit()
+        permissions = OperatorPermissionRepository(session)
+        permissions.grant("tenant-1", "ou-owner", "operator", "artifact", ["analyze"], ["t1"])
+        # 只有上传权限，没有业绩数据的查看/分析权限
+        permissions.grant("tenant-1", "ou-owner", "operator", "performance", ["write"], ["t1"])
+        selection = event(1, {"text": "当前团队：星光团"})
+        selected = select_team(
+            session, build_agent_request(selection, "team-selection"), event_order(selection),
+        )
+        assert selected and selected.team_name == "星光团"
+        session.commit()
+    feishu, pi = FakeFeishu(), FakePi()
+    service = AgentAttachmentService(sessions, feishu, pi, tmp_path)
+    content = ("日期,当日音浪\n" + "2026-12-18,1\n" * 30 + f"{DAY},300001\n").encode()
+    feishu.blobs["p.csv"] = content
+    pi.recognitions["p.csv"] = {"artifact_type": "performance_csv"}
+    await service.handle(event(10, {"file_key": "p.csv", "file_name": "p.csv"}, "file"))
+    assert not feishu.images
+    await confirm_performance(service, sessions)
+    assert len(feishu.images) == 1
+    assert any(m[:2] == ("chat_id", "oc-big-group") for m in feishu.messages)
+    with sessions() as session:
+        rows = list(session.scalars(select(PiDeliveryModel)))
+        assert not [row for row in rows if row.kind == "performance-trend"]
+        celebration = next(row for row in rows if row.kind == "celebration")
+        assert celebration.message_id
+
+
+async def test_session_celebration_does_not_depend_on_uploader_read_permission(tmp_path) -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions() as session:
+        session.add(PiTeamModel(tenant_key="tenant-1", team_id="t1", name="星光团"))
+        session.add(NotificationSettingModel(
+            tenant_key="tenant-1", management_chat_id="oc-big-group",
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        ))
+        session.commit()
+        permissions = OperatorPermissionRepository(session)
+        permissions.grant("tenant-1", "ou-owner", "operator", "artifact", ["analyze"], ["t1"])
+        permissions.grant("tenant-1", "ou-owner", "operator", "sessions", ["write"], ["t1"])
+        selection = event(1, {"text": "当前团队：星光团"})
+        selected = select_team(
+            session, build_agent_request(selection, "team-selection"), event_order(selection),
+        )
+        assert selected and selected.team_name == "星光团"
+        session.commit()
+    feishu, pi = FakeFeishu(), FakePi()
+    service = AgentAttachmentService(sessions, feishu, pi, tmp_path)
+    feishu.blobs["sessions.csv"] = _session_list_csv(DAY, 200_000, 150_000)
+    pi.recognitions["sessions.csv"] = SESSION_RECOGNITION
+    await service.handle(event(10, {"file_key": "sessions.csv", "file_name": "sessions.csv"}, "file"))
+    assert len(feishu.images) == 1
+    assert any(m[:2] == ("chat_id", "oc-big-group") for m in feishu.messages)
