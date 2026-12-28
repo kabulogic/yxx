@@ -1122,7 +1122,7 @@ async function renderAnchors(main) {
 
   function openAnchorImportModal() {
     const mask = modal(`<h3>批量导入主播（Excel / 图片）</h3>
-      <div class="alert alert-info">可一次选择多个文件：<br/>• 只选 Excel：按 Excel 更新/新建主播信息；<br/>• 只选图片：按图片文件名作为艺名建档；<br/>• Excel 和图片一起选：Excel 更新信息，图片按文件名补充或更新照片。<br/>图片命名需与艺名一致，支持 jpg/jpeg/png/webp；可先下载模板按格式填写 Excel。</div>
+      <div class="alert alert-info">可一次选择多个文件：<br/>• 只选 Excel：按 Excel 更新/新建主播信息；<br/>• 只选图片：按图片文件名作为艺名建档；<br/>• Excel 和图片一起选：Excel 更新信息，图片按文件名补充或更新照片。<br/>图片命名需与艺名一致，支持 jpg/jpeg/png/webp；可先下载模板按格式填写 Excel；模板中的「首播日期」会按所属团写入团内主播关系。</div>
       <form id="anchor-import-form">
         <div class="field">
           <label>选择文件<span class="required">*</span></label>

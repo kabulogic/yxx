@@ -879,7 +879,7 @@ async def test_anchor_excel_import(tmp_path) -> None:
         assert "attachment" in template.headers["content-disposition"]
         template_book = load_workbook(BytesIO(template.content))
         template_headers = [cell for cell in next(template_book.worksheets[0].iter_rows(values_only=True))]
-        assert template_headers[:5] == ["艺名", "真实姓名", "性别", "状态", "所属团"]
+        assert template_headers[:6] == ["艺名", "真实姓名", "性别", "状态", "所属团", "首播日期"]
         assert "照片URL" not in template_headers
         validations = template_book.worksheets[0].data_validations.dataValidation
         formulas = {item.formula1 for item in validations}
@@ -890,12 +890,12 @@ async def test_anchor_excel_import(tmp_path) -> None:
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = "主播导入"
-        sheet.append(["艺名", "真实姓名", "性别", "状态", "所属团", "照片URL"])
-        sheet.append(["导入主播A", "张三", "男", "在播", "导入团1", ""])
-        sheet.append(["导入主播B", "李四", "女", "试播", "导入团1、导入团2", ""])
-        sheet.append(["已有主播", "新名", "男", "停播", "导入团2", ""])
-        sheet.append(["缺少性别", "王五", "", "试播", "导入团1", ""])
-        sheet.append(["未知团主播", "赵六", "男", "试播", "不存在团", ""])
+        sheet.append(["艺名", "真实姓名", "性别", "状态", "所属团", "首播日期", "照片URL"])
+        sheet.append(["导入主播A", "张三", "男", "在播", "导入团1", "2026-12-01", ""])
+        sheet.append(["导入主播B", "李四", "女", "试播", "导入团1、导入团2", "2026/12/02", ""])
+        sheet.append(["已有主播", "新名", "男", "停播", "导入团2", "", ""])
+        sheet.append(["缺少性别", "王五", "", "试播", "导入团1", "", ""])
+        sheet.append(["未知团主播", "赵六", "男", "试播", "不存在团", "", ""])
         buffer = BytesIO()
         workbook.save(buffer)
         response = await director.post(
@@ -918,7 +918,9 @@ async def test_anchor_excel_import(tmp_path) -> None:
         by_name = {item["stage_name"]: item for item in anchors.json()}
         assert by_name["导入主播A"]["gender"] == "male"
         assert by_name["导入主播A"]["status"] == "active"
+        assert by_name["导入主播A"]["teams"][0]["first_live_date"] == "2026-12-01"
         assert by_name["导入主播B"]["teams"][0]["name"] in {"导入团1", "导入团2"}
+        assert {team["first_live_date"] for team in by_name["导入主播B"]["teams"]} == {"2026-12-02"}
         assert by_name["已有主播"]["real_name"] == "新名"
         assert by_name["已有主播"]["status"] == "suspended"
 

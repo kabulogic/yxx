@@ -15,6 +15,7 @@ from typing import Any, NoReturn
 import httpx
 from fastapi import HTTPException
 from openpyxl import Workbook, load_workbook  # type: ignore[import-untyped]
+from openpyxl.utils.datetime import from_excel  # type: ignore[import-untyped]
 from openpyxl.worksheet.datavalidation import DataValidation  # type: ignore[import-untyped]
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -2544,7 +2545,7 @@ def dashboard_overview(
     }
 
 
-ANCHOR_IMPORT_HEADERS = ["艺名", "真实姓名", "性别", "状态", "所属团"]
+ANCHOR_IMPORT_HEADERS = ["艺名", "真实姓名", "性别", "状态", "所属团", "首播日期"]
 ANCHOR_IMPORT_HEADER_ALIASES = {
     "艺名": "艺名",
     "主播艺名": "艺名",
@@ -2555,6 +2556,8 @@ ANCHOR_IMPORT_HEADER_ALIASES = {
     "主播状态": "状态",
     "所属团": "所属团",
     "团队": "所属团",
+    "首播日期": "首播日期",
+    "首播时间": "首播日期",
     "照片URL": "照片URL",
     "照片": "照片URL",
     "主播照片": "照片URL",
@@ -2566,9 +2569,11 @@ def build_anchor_import_template() -> bytes:
     sheet = workbook.active
     sheet.title = "主播导入"
     sheet.append(ANCHOR_IMPORT_HEADERS)
-    widths = [18, 16, 12, 14, 28]
+    widths = [18, 16, 12, 14, 28, 14]
     for index, width in enumerate(widths, start=1):
         sheet.column_dimensions[chr(64 + index)].width = width
+    for row in range(2, 2001):
+        sheet.cell(row=row, column=6).number_format = "yyyy-mm-dd"
     gender_validation = DataValidation(
         type="list", formula1='"男,女"', allow_blank=True,
         showDropDown=False, showErrorMessage=True, showInputMessage=True,
@@ -2601,6 +2606,7 @@ def build_anchor_import_template() -> bytes:
         ["性别", "从下拉枚举选择：男 / 女；新建主播必填，更新时留空表示不修改。"],
         ["状态", "从下拉枚举选择：试播 / 在播 / 停播 / 解约；新建时留空默认“试播”。"],
         ["所属团", "选填。多个团队用中文顿号、逗号或斜杠分隔；只加入所列团队，不移除已有团队。"],
+        ["首播日期", "选填，格式 YYYY-MM-DD。按所属团写入团内主播的首播日期；留空表示待补齐。填写首播日期时必须填写所属团。"],
         ["照片", "Excel 模板不含照片字段。如需照片，请在批量导入时一起选择图片文件（文件名=艺名），或在主播管理中单独上传。"],
         ["导入规则", "按艺名匹配已有主播并更新；同一次导入中重复艺名按最后一行生效。"],
     ]:
@@ -2663,6 +2669,34 @@ def _import_photo(value: str) -> str | None:
     return _clean_photo(f"data:{mime_type};base64,{encoded}")
 
 
+def _import_date(value: object) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            converted = from_excel(value)
+        except Exception:  # noqa: BLE001 - invalid user workbook
+            converted = None
+        if isinstance(converted, datetime):
+            return converted.date()
+        if isinstance(converted, date):
+            return converted
+    text = str(value).strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y%m%d", "%Y年%m月%d日"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    _fail(400, "首播日期格式不正确，请使用 YYYY-MM-DD")
+    raise AssertionError("unreachable")
+
+
 def import_anchors(
     session: Session, tenant_key: str, payload: Any, actor: UserModel,
 ) -> dict[str, Any]:
@@ -2722,6 +2756,12 @@ def import_anchors(
             return ""
         return str(row[col]).strip()
 
+    def raw_cell(row: list[Any], field: str) -> Any:
+        col = header_map.get(field)
+        if col is None or col >= len(row):
+            return None
+        return row[col]
+
     for row_offset, row in enumerate(rows[header_index + 1:], start=header_index + 2):
         if row_offset > 2000:
             errors.append({"row": row_offset, "message": "单次最多导入 2000 行，请拆分后重试"})
@@ -2741,6 +2781,9 @@ def import_anchors(
             status_text = cell(row, "状态")
             team_text = cell(row, "所属团")
             photo_text = cell(row, "照片URL")
+            first_live_date = _import_date(raw_cell(row, "首播日期"))
+            if first_live_date is not None and first_live_date > date.today():
+                _fail(400, "首播日期不能晚于今天")
             team_names = [
                 part.strip() for part in re.split(r"[,，、/|]", team_text) if part.strip()
             ]
@@ -2751,6 +2794,8 @@ def import_anchors(
                     _fail(400, f"所属团不存在：{team_name}")
                 if team not in matched_teams:
                     matched_teams.append(team)
+            if first_live_date is not None and not matched_teams:
+                _fail(400, "填写首播日期时必须填写所属团")
             gender_value = _import_bool(gender_text) if gender_text else None
             status_value = _import_status(status_text) if status_text else None
             photo_data = _import_photo(photo_text) if photo_text else None
@@ -2789,10 +2834,13 @@ def import_anchors(
                         tenant_key=tenant_key,
                         team_id=team.team_id,
                         anchor_id=anchor.anchor_id,
-                        first_live_date=None,
+                        first_live_date=first_live_date,
                         joined_at=datetime.now(UTC).replace(tzinfo=None).date(),
                         is_active=True,
+                        status="active",
                     ))
+                elif first_live_date is not None:
+                    link.first_live_date = first_live_date
             imported_anchors.append(anchor)
         except HTTPException as exc:
             errors.append({"row": row_offset, "message": str(exc.detail)})
