@@ -1,5 +1,6 @@
 import html
 import re
+from datetime import date
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -302,6 +303,22 @@ def _draw_celebration_text(
             stroke_width=stroke_width, stroke_fill=stroke,
         )
         x += font.getlength(chunk)
+
+
+def celebration_copy(day: str, waves: float, team_name: str) -> tuple[str, str]:
+    """Build the Feishu post title/body for a celebration message.
+
+    Sound waves are converted at 10 waves = 1 CNY, then floored to whole 万.
+    Examples: 620,000 waves -> 6万; 1,140,000 waves -> 11万.
+    """
+    try:
+        parsed = date.fromisoformat(day)
+        title = f"{parsed.year}年{parsed.month}月{parsed.day}日喜报"
+    except ValueError:
+        title = f"{day}喜报"
+    wan = int(float(waves) // 100_000)
+    team = " ".join(str(team_name or "").split()) or "团队"
+    return title, f"恭喜{team}单日突破{wan}万[撒花][撒花][撒花]"
 
 
 def celebration_png(

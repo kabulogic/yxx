@@ -373,6 +373,12 @@ async def test_celebration_image_goes_to_management_chat(tmp_path) -> None:
     await confirm_performance(service, sessions)
     assert len(feishu.images) == 1
     assert feishu.messages[-1][:2] == ("chat_id", "oc-big-group")
+    assert feishu.messages[-1][3]["msg_type"] == "post"
+    post = feishu.messages[-1][2]["zh_cn"]
+    assert post["title"] == "2026年12月19日喜报"
+    assert post["content"][0][0]["text"] == "恭喜星光团单日突破3万[撒花][撒花][撒花]"
+    assert post["content"][1][0]["tag"] == "img"
+    assert post["content"][1][0]["image_key"] == "image_key"
 
 
 async def test_performance_preview_compares_and_trims_future_zero_rows(tmp_path) -> None:
@@ -521,7 +527,7 @@ async def test_session_list_upload_triggers_group_celebration(tmp_path) -> None:
     assert len(feishu.images) == 1
     group_messages = [m for m in feishu.messages if m[0] == "chat_id" and m[1] == "oc-big-group"]
     assert len(group_messages) == 1
-    assert "image_key" in group_messages[0][2]
+    assert "image_key" in json.dumps(group_messages[0][2], ensure_ascii=False)
 
     # Re-uploading the same day does not send another celebration image.
     feishu.blobs["sessions2.csv"] = _session_list_csv(DAY, 400_000, 100_000)

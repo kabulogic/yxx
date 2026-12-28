@@ -94,3 +94,18 @@ async def test_group_message_uses_reply_route() -> None:
 
     assert result == "reply-1"
     assert client.calls == [("reply", "message-1")]
+
+
+def test_celebration_copy_converts_waves_to_wan() -> None:
+    from feishu_ops.delivery.pi_cards import celebration_copy
+
+    assert celebration_copy("2026-12-25", 620_000, "星光团") == (
+        "2026年12月25日喜报",
+        "恭喜星光团单日突破6万[撒花][撒花][撒花]",
+    )
+    assert celebration_copy("2026-12-25", 1_140_000, "星光团")[1] == (
+        "恭喜星光团单日突破11万[撒花][撒花][撒花]"
+    )
+    assert celebration_copy("2026-12-25", 1_011_015, "星光团")[1] == (
+        "恭喜星光团单日突破10万[撒花][撒花][撒花]"
+    )

@@ -43,6 +43,7 @@ from feishu_ops.delivery.cards import render_error_card
 from feishu_ops.delivery.pi_cards import (
     actions_for,
     business_card,
+    celebration_copy,
     celebration_png,
     performance_preview_card,
     safe_label,
@@ -897,13 +898,24 @@ class AgentAttachmentService:
                         str(row.payload.get("artifact_id") or ""), row.team_id, recipient,
                     )
                 elif row.kind == "celebration":
+                    title, body = celebration_copy(
+                        day, float(row.payload["waves"]), str(row.payload.get("team") or ""),
+                    )
                     image_key = await self.feishu.upload_image(celebration_png(
                         day, row.payload["waves"],
                         team_name=str(row.payload.get("team") or ""),
                         threshold=int(row.payload.get("threshold") or 300_000),
                     ))
-                    content = {"image_key": image_key}
-                    reply_type = "image"
+                    content = {
+                        "zh_cn": {
+                            "title": title,
+                            "content": [
+                                [{"tag": "text", "text": body}],
+                                [{"tag": "img", "image_key": image_key}],
+                            ],
+                        },
+                    }
+                    reply_type = "post"
                     chat_id = self.management_chat_id or resolve_management_chat_id(
                         session, row.tenant_key,
                     )
