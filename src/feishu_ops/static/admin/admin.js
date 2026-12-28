@@ -949,14 +949,16 @@ function anchorAvatarHtml(anchor) {
   return `<div class="anchor-avatar placeholder">${esc((anchor.stage_name || '?').slice(0, 1))}</div>`;
 }
 
+const MAX_PHOTO_FILE_BYTES = 20 * 1024 * 1024;
+
 function fileToPhotoData(file) {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
       reject(new Error('请选择 PNG/JPG/WebP 图片'));
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      reject(new Error('图片不能超过 10MB'));
+    if (file.size > MAX_PHOTO_FILE_BYTES) {
+      reject(new Error('图片不能超过 20MB'));
       return;
     }
     const reader = new FileReader();
@@ -1017,7 +1019,7 @@ function anchorFormHtml(anchor) {
         </div>
         <div class="photo-controls">
           <input id="anchor-photo" class="photo-file-input" type="file" accept="image/png,image/jpeg,image/webp" />
-          <div class="hint">点击照片选择图片；支持 PNG/JPG/WebP，系统会自动压缩</div>
+          <div class="hint">点击照片选择图片；支持 PNG/JPG/WebP，最大 20MB，系统会自动压缩</div>
           <button type="button" class="btn-link" id="anchor-photo-remove">移除照片</button>
         </div>
       </div>
@@ -1127,7 +1129,7 @@ async function renderAnchors(main) {
         <div class="field">
           <label>选择文件<span class="required">*</span></label>
           <input id="anchor-import-file" type="file" accept=".xlsx,.jpg,.jpeg,.png,.webp" multiple />
-          <div class="hint">支持同时选择多个 Excel 和图片；单张图片会自动压缩，单个 Excel 不超过 5MB</div>
+          <div class="hint">支持同时选择多个 Excel 和图片；单张图片不超过 20MB、会自动压缩，单个 Excel 不超过 5MB</div>
         </div>
         <div id="anchor-import-result"></div>
         <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">开始导入</button></div>
