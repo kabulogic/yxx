@@ -239,6 +239,7 @@ async function renderPlatform() {
       const data = await api(`/api/platform/tenants/${btn.dataset.platformBind}/director/bind-link`, { method: 'POST' });
       const mask = modal(`<h3>总监飞书绑定链接</h3>
         <p class="muted">把链接发给总监，15 分钟内用飞书授权后自动绑定并登录。</p>
+        <div class="alert alert-info">如打开链接提示“没有 XX 的使用权限”，请公司飞书管理员在飞书管理后台把该员工加入应用「AI运营」的可用范围。</div>
         <pre class="detail">${esc(data.url)}</pre>
         <div class="modal-foot"><button class="btn" data-close>关闭</button><button class="btn btn-primary" data-copy="${esc(data.url)}">复制链接</button></div>`, true);
       closeOn(mask, '[data-close]');
@@ -643,6 +644,7 @@ async function renderUsers(main) {
         const data = await api(`/api/admin/users/${btn.dataset.bindUser}/bind-link`, { method: 'POST' });
         const mask = modal(`<h3>飞书绑定链接</h3>
           <p class="muted">把下面的链接发给该用户，链接 15 分钟内有效；对方用飞书授权后自动绑定。</p>
+          <div class="alert alert-info">如提示“没有 XX 的使用权限”，请公司飞书管理员把该员工加入应用的可用范围。运营账号绑定后不会进入后台，这是正常的，绑定后可使用机器人。</div>
           <pre class="detail" id="bind-url">${esc(data.url)}</pre>
           <div class="modal-foot"><button class="btn" data-close>关闭</button><button class="btn btn-primary" data-copy="${esc(data.url)}">复制链接</button></div>`, true);
         closeOn(mask, '[data-close]');
