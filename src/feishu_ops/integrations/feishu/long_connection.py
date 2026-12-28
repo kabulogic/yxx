@@ -23,10 +23,15 @@ from feishu_ops.api.feishu_events import EventEnvelope, parse_event, process_eve
 from feishu_ops.application.agent_requests import build_agent_request
 from feishu_ops.application.pi_context import event_order, select_team
 from feishu_ops.config import Settings, get_settings
-from feishu_ops.delivery.pi_cards import CONFIRM_TEAM_ACTION, UPLOAD_MENU_KEY, team_upload_card
+from feishu_ops.delivery.pi_cards import (
+    CONFIRM_PERFORMANCE_ACTION,
+    CONFIRM_TEAM_ACTION,
+    UPLOAD_MENU_KEY,
+    team_upload_card,
+)
 from feishu_ops.integrations.feishu.apps import FeishuAppCredentials, list_runtime_apps
 from feishu_ops.persistence.database import create_database_engine, create_session_factory
-from feishu_ops.persistence.models import UserModel
+from feishu_ops.persistence.models import ArtifactModel, UserModel
 from feishu_ops.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -257,6 +262,45 @@ class LongConnectionListener:
         action = action_value.get("action")
         if action in {"approve_support", "reject_support"}:
             return self._handle_support_action(header.tenant_key, event, action, action_value)
+        if action == CONFIRM_PERFORMANCE_ACTION:
+            operator_id = event.operator.open_id if event.operator else None
+            artifact_id = action_value.get("artifact_id")
+            team_id = action_value.get("team_id")
+            owner = action_value.get("owner_open_id")
+            if (
+                not operator_id or not isinstance(artifact_id, str)
+                or not isinstance(team_id, str) or owner != operator_id
+            ):
+                return P2CardActionTriggerResponse({
+                    "toast": {"type": "error", "content": "请由上传人本人在机器人私聊中确认。"},
+                })
+            with self.session_factory() as session:
+                artifact = session.scalar(
+                    select(ArtifactModel).where(ArtifactModel.artifact_id == artifact_id)
+                )
+                preview = (
+                    (artifact.canonical_data or {}).get("preview")
+                    if artifact is not None else None
+                )
+                if (
+                    artifact is None or artifact.tenant_key != header.tenant_key
+                    or artifact.team_id != team_id or not isinstance(preview, dict)
+                    or preview.get("owner_open_id") != operator_id
+                ):
+                    return P2CardActionTriggerResponse({
+                        "toast": {"type": "error", "content": "找不到对应的业绩表预览，请重新上传。"},
+                    })
+                if artifact.validation_status == "valid":
+                    return P2CardActionTriggerResponse({
+                        "toast": {"type": "info", "content": "这份业绩表已经确认写入过。"},
+                    })
+            celery_app.send_task(
+                "feishu_ops.confirm_performance_import",
+                args=[header.tenant_key, team_id, artifact_id, operator_id, header.event_id],
+            )
+            return P2CardActionTriggerResponse({
+                "toast": {"type": "info", "content": "已确认，正在写入业绩数据并重新生成分析..."},
+            })
         if action != CONFIRM_TEAM_ACTION:
             return P2CardActionTriggerResponse()
         operator_id = event.operator.open_id if event.operator else None

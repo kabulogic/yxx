@@ -11,6 +11,7 @@ from feishu_ops.delivery.cards import _card
 
 UPLOAD_MENU_KEY = "upload_materials"
 CONFIRM_TEAM_ACTION = "confirm_upload_team"
+CONFIRM_PERFORMANCE_ACTION = "confirm_performance_import"
 
 TREND = {"up": "上升", "down": "下降", "stable": "平稳", "insufficient_data": "数据不足"}
 GUARANTEE = {
@@ -338,6 +339,70 @@ def _button(label: str, action: str, value: dict[str, Any], kind: str) -> dict[s
         "type": kind,
         "behaviors": [{"type": "callback", "value": {**value, "action": action}}],
     }
+
+
+def performance_preview_card(
+    team: str, day: str, preview: dict[str, Any], artifact_id: str,
+    team_id: str, owner_open_id: str,
+) -> dict[str, Any]:
+    lines = [f"**{safe_label(team)}** · 业务日期 **{day}**"]
+    if preview.get("date_range"):
+        lines.append(
+            f"有效数据范围：{preview['date_range']}（{preview.get('days_count', 0)} 天）"
+        )
+    lines.append(
+        f"本次将修改：新增日期 **{preview.get('added_date_count', 0)}** 天 · "
+        f"更新日期 **{preview.get('changed_date_count', 0)}** 天 · "
+        f"新增主播数据 **{preview.get('anchor_added_count', 0)}** 项 · "
+        f"更新主播数据 **{preview.get('anchor_changed_count', 0)}** 项"
+    )
+    if preview.get("unchanged_day_count"):
+        lines.append(f"未变化：{preview['unchanged_day_count']} 天")
+    changes = preview.get("changes") or []
+    if changes:
+        lines.append("**变更明细：**")
+        for change in changes[:12]:
+            kind = change.get("kind")
+            if kind == "date_added":
+                suffix = (
+                    f" · 主播 {change.get('anchor_count', 0)} 人"
+                    if change.get("anchor_count") else ""
+                )
+                lines.append(
+                    f"- 新增 {change['date']}：总音浪 {change.get('total', 0):,}{suffix}"
+                )
+            elif kind == "date_changed":
+                lines.append(f"- 更新 {change['date']}：{change.get('detail', '')}")
+            elif kind == "anchor_added":
+                lines.append(
+                    f"- 新增 {change['date']} · {safe_label(change.get('anchor'))}："
+                    f"{change.get('wave', 0):,} 音浪"
+                )
+            elif kind == "anchor_changed":
+                lines.append(
+                    f"- 更新 {change['date']} · {safe_label(change.get('anchor'))}："
+                    f"{change.get('old', 0):,} → {change.get('new', 0):,} 音浪"
+                )
+        if len(changes) > 12:
+            lines.append(f"- 另有 {len(changes) - 12} 项变更")
+    else:
+        lines.append("与数据库已入库数据一致，没有需要修改的数据。")
+    lines.append("请确认以上变更后再写入数据库；确认后会重新生成月度业绩研判、扶持提醒和喜报。")
+    card = _card("业绩表变更预览", lines)
+    card["header"]["template"] = "orange"
+    card["body"]["elements"].append({
+        "tag": "action",
+        "actions": [_button(
+            "确认写入数据库", CONFIRM_PERFORMANCE_ACTION,
+            {
+                "artifact_id": artifact_id,
+                "team_id": team_id,
+                "owner_open_id": owner_open_id,
+            },
+            "primary",
+        )],
+    })
+    return card
 
 
 def anchor_approval_card(

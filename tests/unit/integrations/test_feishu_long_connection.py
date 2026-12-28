@@ -11,7 +11,7 @@ from feishu_ops.config import Settings
 from feishu_ops.delivery.pi_cards import team_upload_form
 from feishu_ops.integrations.feishu.apps import FeishuAppCredentials
 from feishu_ops.integrations.feishu.long_connection import LongConnectionListener, event_to_envelope
-from feishu_ops.persistence.models import Base, PiConversationModel, PiTeamModel
+from feishu_ops.persistence.models import ArtifactModel, Base, PiConversationModel, PiTeamModel
 from feishu_ops.persistence.repositories import OperatorPermissionRepository
 
 
@@ -107,3 +107,48 @@ def test_upload_team_form_saves_scoped_team_and_updates_original_card() -> None:
         assert selection.conversation_id == "tenant-1:p2p:ou-1"
         assert selection.team_id == "t1"
         assert selection.selection_order == "0001797660001234:form-1"
+
+
+def test_performance_preview_confirm_enqueues_worker_task() -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions.begin() as session:
+        session.add(ArtifactModel(
+            artifact_id="artifact-preview", tenant_key="tenant-1", team_id="t1",
+            source_message_id="om-1", uploaded_by="ou-1",
+            artifact_type="performance_csv", file_name="p.csv",
+            sha256="hash", object_key="tenants/x/artifacts/y",
+            recognition_status="recognized", validation_status="pending_confirmation",
+            canonical_data={"preview": {"owner_open_id": "ou-1"}},
+        ))
+    listener = LongConnectionListener(
+        Settings(), sessions,
+        apps=[FeishuAppCredentials("app-1", "secret-1", "tenant-1", "tenant")],
+    )
+
+    def action(owner: str) -> P2CardActionTrigger:
+        return P2CardActionTrigger({
+            "header": {
+                "app_id": "app-1", "tenant_key": "tenant-1", "event_id": "ev-confirm",
+            },
+            "event": {
+                "operator": {"open_id": "ou-1"},
+                "action": {"value": {
+                    "action": "confirm_performance_import",
+                    "artifact_id": "artifact-preview", "team_id": "t1",
+                    "owner_open_id": owner,
+                }},
+            },
+        })
+
+    with patch("feishu_ops.integrations.feishu.long_connection.celery_app.send_task") as enqueue:
+        denied = listener.handle_card_action(action("ou-other"))
+        assert denied.toast.type == "error"
+        enqueue.assert_not_called()
+        confirmed = listener.handle_card_action(action("ou-1"))
+        assert confirmed.toast.type == "info"
+        enqueue.assert_called_once_with(
+            "feishu_ops.confirm_performance_import",
+            args=["tenant-1", "t1", "artifact-preview", "ou-1", "ev-confirm"],
+        )

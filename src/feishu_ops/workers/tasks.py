@@ -153,6 +153,44 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
         engine.dispose()
 
 
+@celery_app.task(name="feishu_ops.confirm_performance_import")
+def confirm_performance_import_task(
+    tenant_key: str, team_id: str, artifact_id: str, operator_id: str, event_id: str,
+) -> None:
+    settings = get_settings()
+    engine = create_database_engine(settings.database_url)
+    session_factory = create_session_factory(engine)
+
+    async def process() -> None:
+        try:
+            with session_factory() as session:
+                credentials = resolve_tenant_app(session, tenant_key, settings)
+        except FeishuAppError:
+            logger.warning("performance confirm app missing tenant=%s", tenant_key)
+            return
+        async with httpx.AsyncClient(base_url="https://open.feishu.cn") as client:
+            feishu = FeishuClient(
+                TenantTokenProvider(
+                    settings, client, app_id=credentials.app_id,
+                    app_secret=credentials.app_secret,
+                ),
+                client,
+            )
+            service = AgentAttachmentService(
+                session_factory, feishu,
+                PiAgentClient(settings.pi_agent_url, settings.pi_agent_timeout_seconds),
+                settings.object_store_path,
+            )
+            await service.confirm_performance_import(
+                tenant_key, team_id, artifact_id, operator_id, event_id,
+            )
+
+    try:
+        asyncio.run(process())
+    finally:
+        engine.dispose()
+
+
 @celery_app.task(bind=True, name="feishu_ops.check_pi_missing_submissions")  # type: ignore[untyped-decorator]
 def check_pi_missing_submissions_task(task: Any, business_date: str | None = None) -> int:
     settings = get_settings()

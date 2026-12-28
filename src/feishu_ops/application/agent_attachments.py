@@ -24,6 +24,7 @@ from feishu_ops.application.notification_settings import (
     resolve_management_chat_id,
 )
 from feishu_ops.application.operations_ingest import ingest_artifact_data
+from feishu_ops.application.performance_preview import build_performance_preview
 from feishu_ops.application.pi_business import (
     ARTIFACT_LABELS,
     ENGAGEMENT,
@@ -39,7 +40,13 @@ from feishu_ops.application.pi_business import (
 )
 from feishu_ops.application.pi_context import conversation, event_order
 from feishu_ops.delivery.cards import render_error_card
-from feishu_ops.delivery.pi_cards import actions_for, business_card, celebration_png, safe_label
+from feishu_ops.delivery.pi_cards import (
+    actions_for,
+    business_card,
+    celebration_png,
+    performance_preview_card,
+    safe_label,
+)
 from feishu_ops.delivery.sender import CardSender
 from feishu_ops.extractors.attachment_archive import (
     ATTACHMENT_EXTENSIONS,
@@ -241,7 +248,7 @@ class AgentAttachmentService:
                 message += confirmation or f"已归档业务数据 · {artifact.business_date}。"
             elif recognition is not None:
                 message += "请确认素材类型后重新上传。"
-            if artifact.validation_status != "valid":
+            if artifact.validation_status not in {"valid", "pending_confirmation"}:
                 artifact.validation_status = "needs_confirmation"
             result = {"receipt": message, "delivery_ids": queued}
             run.result_payload = result
@@ -477,6 +484,7 @@ class AgentAttachmentService:
         registered: list[dict[str, str]] = []
         valid = 0
         anchors: dict[PurePosixPath, set[datetime]] = {}
+        pending_deliveries: list[str] = []
         for item in members:
             source = item.recognition
             if source is None or source.artifact_type != TRAFFIC or source.traffic is None:
@@ -526,13 +534,17 @@ class AgentAttachmentService:
             store.put(artifact.object_key, item.member.content, artifact.content_type)
             session.add(artifact)
             registered.append({"artifact_id": artifact.artifact_id, "member_path": str(path)[:1024]})
+            member_deliveries: list[str] = []
             try:
-                issue, _ = self._persist(
+                issue, member_deliveries = self._persist(
                     session, artifact, recognized, item.rows, context, request, order,
                     from_archive=True, content=item.member.content,
                 )
             except ToolAuthorizationError:
                 issue = "请联系管理员开通该类素材的归档权限。"
+            if artifact.validation_status == "pending_confirmation":
+                pending_deliveries.extend(member_deliveries)
+                continue
             if issue or artifact.business_date is None:
                 artifact.validation_status = "needs_confirmation"
                 issues.append(f"{safe_label(path.name)} · {issue or '请核对业务日期。'}")
@@ -546,13 +558,17 @@ class AgentAttachmentService:
         session.flush()
         for day, groups in dates.items():
             update_submission(session, team, day, groups)
-        queued = []
+        queued = list(pending_deliveries)
         for artifact in candidates.values():
             queued.extend(self._queue_analysis(session, team, artifact, context)[1])
             session.flush()
+        receipt_line = f"已归档 **{valid}** 项 · 待确认 **{len(issues)}** 项"
+        if pending_deliveries:
+            receipt_line += f" · 业绩表待确认 **{len(pending_deliveries)}** 项"
+        receipt_line += f" · 跳过 **{skipped}** 项"
         lines = [
             f"**{safe_label(file_name)}**",
-            f"已归档 **{valid}** 项 · 待确认 **{len(issues)}** 项 · 跳过 **{skipped}** 项",
+            receipt_line,
         ]
         lines.extend(f"- {issue}" for issue in issues[:8])
         if len(issues) > 8:
@@ -613,6 +629,34 @@ class AgentAttachmentService:
             return issue, []
         if artifact.business_date is None:
             return "请核对素材里的业务日期。", []
+        if artifact.artifact_type in PERFORMANCE:
+            preview = build_performance_preview(
+                session, team, artifact, content,
+                (artifact.canonical_data or {}).get("rows") or [],
+            )
+            preview["owner_open_id"] = context.operator_id
+            preview["artifact_id"] = artifact.artifact_id
+            artifact.canonical_data = {
+                **(artifact.canonical_data or {}), "preview": preview,
+            }
+            artifact.validation_status = "pending_confirmation"
+            preview_key = delivery_id(
+                context.tenant_key, team.team_id, "performance_preview", artifact.artifact_id,
+            )
+            row = session.get(PiDeliveryModel, preview_key)
+            if row is None:
+                session.add(PiDeliveryModel(
+                    delivery_id=preview_key, tenant_key=context.tenant_key,
+                    team_id=team.team_id, business_date=artifact.business_date,
+                    kind="performance_preview",
+                    payload={
+                        "result": preview, "team": team.name,
+                        "recipient": context.operator_id, "dataset": "performance",
+                        "artifact_id": artifact.artifact_id,
+                    },
+                ))
+            session.flush()
+            return "已生成业绩表变更预览，请在下方卡片点击「确认写入数据库」。", [preview_key]
         artifact.validation_status = "valid"
         ingest_artifact_data(
             session,
@@ -623,6 +667,7 @@ class AgentAttachmentService:
             artifact.business_date,
             recognition,
             content,
+            canonical_rows=(artifact.canonical_data or {}).get("rows") or [],
         )
         if from_archive:
             return None, []
@@ -727,6 +772,76 @@ class AgentAttachmentService:
             return "已归档业务数据。补齐同场流量明细和点赞打赏截图后会自动研判。", []
         return None, queued
 
+    async def confirm_performance_import(
+        self, tenant_key: str, team_id: str, artifact_id: str,
+        operator_id: str, event_id: str = "",
+    ) -> None:
+        issue: str | None = None
+        queued: list[str] = []
+        with self.sessions() as session:
+            artifact = session.scalar(
+                select(ArtifactModel).where(ArtifactModel.artifact_id == artifact_id)
+            )
+            team = session.get(PiTeamModel, (tenant_key, team_id))
+            if (
+                artifact is None or team is None
+                or artifact.tenant_key != tenant_key or artifact.team_id != team_id
+                or artifact.artifact_type not in PERFORMANCE
+            ):
+                return
+            if artifact.validation_status == "valid":
+                return
+            preview = (artifact.canonical_data or {}).get("preview") or {}
+            if not isinstance(preview, dict) or preview.get("owner_open_id") != operator_id:
+                return
+            try:
+                content = FileSystemObjectStore(
+                    self.storage_root,
+                ).path_for(artifact.object_key).read_bytes()
+            except OSError:
+                logger.exception("performance preview file missing artifact=%s", artifact_id)
+                return
+            artifact.validation_status = "valid"
+            try:
+                ingest_artifact_data(
+                    session, team, artifact.artifact_id, artifact.artifact_type,
+                    artifact.session_key, artifact.business_date, None, content,
+                    canonical_rows=(artifact.canonical_data or {}).get("rows") or [],
+                )
+                update_submission(session, team, artifact.business_date, {"performance"})
+                context = ToolContext(
+                    tenant_key, operator_id, f"confirm-{artifact_id}", team_id,
+                )
+                issue, queued = self._queue_analysis(session, team, artifact, context)
+                session.commit()
+            except Exception:
+                session.rollback()
+                logger.exception("performance confirm failed artifact=%s", artifact_id)
+                return
+        if issue:
+            await self.feishu.send_message(
+                "open_id", operator_id,
+                {"text": f"业绩数据已写入数据库，但分析卡片未生成：{issue}"},
+                msg_type="text",
+            )
+            return
+        if not queued:
+            await self.feishu.send_message(
+                "open_id", operator_id,
+                {"text": "业绩数据已写入数据库。"}, msg_type="text",
+            )
+            return
+        envelope = EventEnvelope(
+            event_id=event_id or artifact_id, event_type="card.action.trigger",
+            app_id="", tenant_key=tenant_key, message_id=event_id or artifact_id,
+            chat_id="", chat_type="p2p", message_type="text", content="",
+            payload={}, sender_open_id=operator_id,
+        )
+        await self._deliver(
+            envelope, request={"run_id": f"confirm-{artifact_id}"},
+            result={"delivery_ids": queued},
+        )
+
     async def _deliver(
         self, event: EventEnvelope, request: dict[str, Any], result: dict[str, Any],
     ) -> None:
@@ -750,18 +865,24 @@ class AgentAttachmentService:
                 recipient = row.payload["recipient"]
                 if not event.operator_id or recipient != event.operator_id:
                     continue
-                context = ToolContext(row.tenant_key, event.operator_id, request["run_id"], row.team_id)
-                try:
-                    auth = ToolAuthorization.from_session(session)
-                    auth.require(context, row.payload["dataset"], "read")
-                    auth.require(context, row.payload["dataset"], "send")
-                except ToolAuthorizationError:
-                    continue
+                if row.kind != "performance_preview":
+                    context = ToolContext(row.tenant_key, event.operator_id, request["run_id"], row.team_id)
+                    try:
+                        auth = ToolAuthorization.from_session(session)
+                        auth.require(context, row.payload["dataset"], "read")
+                        auth.require(context, row.payload["dataset"], "send")
+                    except ToolAuthorizationError:
+                        continue
                 reply_type = "interactive"
                 day = row.business_date.isoformat()
                 target_type = "open_id"
                 target = recipient
-                if row.kind == "celebration":
+                if row.kind == "performance_preview":
+                    content = performance_preview_card(
+                        str(row.payload.get("team") or ""), day, row.payload["result"],
+                        str(row.payload.get("artifact_id") or ""), row.team_id, recipient,
+                    )
+                elif row.kind == "celebration":
                     image_key = await self.feishu.upload_image(celebration_png(
                         day, row.payload["waves"],
                         team_name=str(row.payload.get("team") or ""),

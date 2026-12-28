@@ -345,6 +345,14 @@ def parse_anchor_performance_xlsx(content: bytes) -> list[dict[str, Any]]:
                     continue
                 if total_value is None:
                     total_value = sum(value for _, value in anchor_values) + (main_value or 0)
+                has_positive = (
+                    any(value != 0 for _, value in anchor_values)
+                    or bool(main_value) or bool(total_value)
+                )
+                if not has_positive and not remark:
+                    # Trailing empty/zero rows (e.g. future dates pre-filled with 0)
+                    # must not move the business date past the last real day.
+                    continue
                 records.append({
                     "biz_date": day.date(),
                     "anchors": anchor_values,
@@ -407,6 +415,29 @@ def ingest_anchor_performance(
                 "source_artifact_id": artifact_id,
             },
         )
+    session.flush()
+    return count
+
+
+def ingest_performance_canonical(
+    session: Session, team: PiTeamModel, artifact_id: str,
+    rows: list[dict[str, Any]] | None,
+) -> int:
+    """Upsert daily performance totals from canonical mapped rows (CSV path)."""
+    count = 0
+    for row in rows or []:
+        try:
+            biz_date = date.fromisoformat(str(row.get("report_date")))
+        except (TypeError, ValueError):
+            continue
+        wave = round(float(row.get("sound_waves") or 0))
+        _upsert(
+            session,
+            PerformanceDailySummaryModel,
+            {"tenant_key": team.tenant_key, "team_id": team.team_id, "biz_date": biz_date},
+            {"total_wave": wave, "source_artifact_id": artifact_id},
+        )
+        count += 1
     session.flush()
     return count
 
@@ -648,12 +679,15 @@ def ingest_artifact_data(
     artifact_session_date: date | None,
     recognition: AttachmentRecognition | None,
     content: bytes | None,
+    canonical_rows: list[dict[str, Any]] | None = None,
 ) -> None:
     if content and artifact_type == "session_list_csv":
         ingest_session_csv(session, team, artifact_id, content)
         return
     if content and artifact_type in {"performance_xlsx", "performance_csv"}:
-        ingest_anchor_performance(session, team, artifact_id, content)
+        count = ingest_anchor_performance(session, team, artifact_id, content)
+        if artifact_type == "performance_csv" or count == 0:
+            ingest_performance_canonical(session, team, artifact_id, canonical_rows)
         return
     if recognition is None:
         return

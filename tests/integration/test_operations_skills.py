@@ -356,3 +356,21 @@ async def test_group_query_uses_shared_team_binding_and_blocks_sensitive_data() 
         query_request, "Asia/Shanghai",
     )
     assert "群聊只能查询已绑定团队" in other_team
+
+
+def test_performance_xlsx_skips_trailing_empty_zero_rows() -> None:
+    from feishu_ops.application.operations_ingest import parse_anchor_performance_xlsx
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["日期", "姓名", "业绩（音浪）", "备注"])
+    sheet.append([date(2026, 12, 26), "苏星", 559754, ""])
+    sheet.append([date(2026, 12, 27), None, 0, ""])
+    sheet.append([date(2026, 12, 28), None, 0, ""])
+    sheet.append([date(2026, 12, 29), None, 0, "团休"])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    records = parse_anchor_performance_xlsx(buffer.getvalue())
+    assert [record["biz_date"] for record in records] == [
+        date(2026, 12, 26), date(2026, 12, 29),
+    ]

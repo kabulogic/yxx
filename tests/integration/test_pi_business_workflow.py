@@ -20,6 +20,7 @@ from feishu_ops.persistence.models import (
     Base,
     DailySubmissionModel,
     NotificationSettingModel,
+    PerformanceDailySummaryModel,
     PiDeliveryModel,
     PiTeamModel,
 )
@@ -72,6 +73,20 @@ def event(number, content, message_type="text", tenant="tenant-1", operator="ou-
     )
 
 
+async def confirm_performance(service, sessions, tenant="tenant-1", team_id="t1", operator="ou-owner"):
+    with sessions() as session:
+        artifact = session.scalars(select(ArtifactModel).where(
+            ArtifactModel.tenant_key == tenant,
+            ArtifactModel.team_id == team_id,
+            ArtifactModel.artifact_type.in_(("performance_csv", "performance_xlsx")),
+            ArtifactModel.validation_status == "pending_confirmation",
+        ).order_by(ArtifactModel.id.desc())).first()
+        assert artifact is not None
+        artifact_id = artifact.artifact_id
+    await service.confirm_performance_import(tenant, team_id, artifact_id, operator, "confirm-test")
+    return artifact_id
+
+
 async def test_three_pi_skills_and_20h_reminder(tmp_path):
     engine = create_engine("sqlite+pysqlite://")
     Base.metadata.create_all(engine)
@@ -118,14 +133,18 @@ async def test_three_pi_skills_and_20h_reminder(tmp_path):
     performance = {"artifact_type": "performance_csv"}
     history = "2026-12-18,1\n" * 30
     await upload(10, "p.csv", ("日期,当日音浪\n" + history + f"{DAY},300000\n").encode(), performance)
+    await confirm_performance(service, sessions)
     assert not feishu.images
     upper = await upload(
         11, "p2.csv", ("日期,当日音浪\n" + history + f"{DAY},300001\n").encode(), performance,
     )
+    assert not feishu.images
     paid_messages = len(feishu.messages)
     await service.handle(upper)
     assert len(feishu.messages) == paid_messages
+    await confirm_performance(service, sessions)
     assert len(feishu.images) == 1
+    paid_messages = len(feishu.messages)
     feishu.blobs["same-performance.csv"] = feishu.blobs["p2.csv"]
     await service.handle(event(
         12, {"file_key": "same-performance.csv", "file_name": "same-performance.csv"}, "file",
@@ -350,8 +369,81 @@ async def test_celebration_image_goes_to_management_chat(tmp_path) -> None:
     feishu.blobs["p.csv"] = content
     pi.recognitions["p.csv"] = {"artifact_type": "performance_csv"}
     await service.handle(event(10, {"file_key": "p.csv", "file_name": "p.csv"}, "file"))
+    assert not feishu.images
+    await confirm_performance(service, sessions)
     assert len(feishu.images) == 1
     assert feishu.messages[-1][:2] == ("chat_id", "oc-big-group")
+
+
+async def test_performance_preview_compares_and_trims_future_zero_rows(tmp_path) -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions() as session:
+        session.add(PiTeamModel(tenant_key="tenant-1", team_id="t1", name="星光团"))
+        session.add(NotificationSettingModel(
+            tenant_key="tenant-1", management_chat_id="oc-big-group",
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        ))
+        session.add(PerformanceDailySummaryModel(
+            tenant_key="tenant-1", team_id="t1", biz_date=date(2026, 12, 26),
+            total_wave=100,
+        ))
+        session.commit()
+        permissions = OperatorPermissionRepository(session)
+        permissions.grant("tenant-1", "ou-owner", "operator", "artifact", ["analyze"], ["t1"])
+        permissions.grant(
+            "tenant-1", "ou-owner", "operator", "performance",
+            ["write", "read", "send"], ["t1"],
+        )
+        selection = event(1, {"text": "当前团队：星光团"})
+        selected = select_team(
+            session, build_agent_request(selection, "team-selection"), event_order(selection),
+        )
+        assert selected and selected.team_name == "星光团"
+        session.commit()
+    feishu, pi = FakeFeishu(), FakePi()
+    service = AgentAttachmentService(sessions, feishu, pi, tmp_path)
+    content = (
+        "日期,当日音浪\n" + "2026-12-18,1\n" * 20
+        + "2026-12-26,559754\n"
+        + "".join(f"2026-12-{day},0\n" for day in range(27, 32))
+    ).encode()
+    feishu.blobs["p.csv"] = content
+    pi.recognitions["p.csv"] = {"artifact_type": "performance_csv"}
+    await service.handle(event(10, {"file_key": "p.csv", "file_name": "p.csv"}, "file"))
+
+    with sessions() as session:
+        artifact = session.scalars(select(ArtifactModel).where(
+            ArtifactModel.artifact_type == "performance_csv",
+        ).order_by(ArtifactModel.id.desc())).first()
+        assert artifact is not None
+        assert artifact.business_date == date(2026, 12, 26)
+        assert artifact.validation_status == "pending_confirmation"
+        preview = (artifact.canonical_data or {})["preview"]
+        assert preview["changed_date_count"] == 1
+        assert preview["changes"][0]["kind"] == "date_changed"
+        assert "100 → 559,754" in preview["changes"][0]["detail"]
+        assert session.scalars(select(PerformanceDailySummaryModel).where(
+            PerformanceDailySummaryModel.biz_date == date(2026, 12, 26),
+        )).one().total_wave == 100
+
+    # The preview card is sent, but no celebration happens before confirmation.
+    assert not feishu.images
+    cards = [m[2] for m in feishu.messages if isinstance(m[2], dict)]
+    assert any("业绩表变更预览" in json.dumps(card, ensure_ascii=False) for card in cards)
+    assert any("559,754" in json.dumps(card, ensure_ascii=False) for card in cards)
+
+    await confirm_performance(service, sessions)
+    with sessions() as session:
+        assert session.scalars(select(PerformanceDailySummaryModel).where(
+            PerformanceDailySummaryModel.biz_date == date(2026, 12, 26),
+        )).one().total_wave == 559754
+        assert not list(session.scalars(select(PerformanceDailySummaryModel).where(
+            PerformanceDailySummaryModel.biz_date > date(2026, 12, 26),
+        )))
+    assert len(feishu.images) == 1
+    assert any(m[:2] == ("chat_id", "oc-big-group") for m in feishu.messages)
 
 
 async def test_missing_submissions_use_database_notification_setting() -> None:

@@ -55,6 +55,12 @@ def canonicalize(
     """Return an actionable error when the evidence cannot be assigned safely."""
     kind = artifact.artifact_type
     if kind in PERFORMANCE or kind == SESSIONS:
+        records = list(records)
+        if kind in PERFORMANCE:
+            while records and not float(records[-1].get("sound_waves") or 0):
+                records.pop()
+            if not records:
+                return "请上传含有效业绩数据的原始表格。"
         if not records:
             return "请上传含可识别业务日期和指标的原始表格。"
         days = sorted({str(record["report_date"]) for record in records})

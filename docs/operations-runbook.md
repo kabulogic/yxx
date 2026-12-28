@@ -276,3 +276,12 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 - 平台管理 → 公司管理支持公司改名、停用/启用；停用后该公司无法登录、机器人事件不再处理，重新启用后自动恢复。
 - 飞书 token 缓存使用 Redis 共享（键按 app_id + app_secret 哈希隔离），Redis 不可用时自动退回进程内缓存。
 - 旧 v1 表 `assets` / `skill_runs` 已补 `tenant_key`，写入时按批次自动带公司字段。
+
+## 业绩表上传预览与确认（2026-12-28）
+
+- 运营上传业绩表（XLSX/CSV）后，机器人先返回「业绩表变更预览」卡片，不立即写数据库。
+- 预览会将本次上传与数据库 `performance_daily_summary` / `anchor_performance_daily` 比对，列出新增日期、更新日期、新增/更新主播数据；确认按钮由上传人本人在机器人私聊点击。
+- 确认后才执行入库、更新提交状态、生成月度业绩研判、扶持提醒和喜报；重复确认幂等。
+- 模板中未来日期或空行若只有 0 且没有备注，不会作为业务日期；`artifact.business_date` 取最后一个有效业绩日期，避免「12月26日数据却归档到12月31日」。
+- CSV 路径也会把 canonical 行写入 `performance_daily_summary.total_wave`。
+- 相关任务：`feishu_ops.confirm_performance_import`；卡片动作：`confirm_performance_import`。
