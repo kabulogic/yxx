@@ -534,20 +534,17 @@ def compute_anchor_support_guard(
             TeamAnchorModel.tenant_key == team.tenant_key,
             TeamAnchorModel.team_id == team.team_id,
             TeamAnchorModel.is_active.is_(True),
-            TeamAnchorModel.first_live_date.is_not(None),
         )
     ).all()
     cycles: list[dict[str, Any]] = []
     reviews: list[dict[str, Any]] = []
     pending_approvals: list[dict[str, Any]] = []
     for link in links:
-        if link.first_live_date is None:
-            continue
         anchor = session.get(AnchorModel, (team.tenant_key, link.anchor_id))
-        if anchor is None:
+        if anchor is None or anchor.first_live_date is None:
             continue
         computed = compute_support_cycles_for_anchor(
-            session, team, anchor, link.first_live_date, biz_date,
+            session, team, anchor, anchor.first_live_date, biz_date,
         )
         if not computed:
             continue
@@ -608,12 +605,18 @@ def compute_anchor_support_guard(
         "reviews": reviews,
         "pending_approvals": pending_approvals,
         "missing_first_live": [
-            link.anchor_id for link in session.scalars(
-                select(TeamAnchorModel).where(
+            anchor_id for anchor_id in session.scalars(
+                select(TeamAnchorModel.anchor_id)
+                .join(
+                    AnchorModel,
+                    (TeamAnchorModel.tenant_key == AnchorModel.tenant_key)
+                    & (TeamAnchorModel.anchor_id == AnchorModel.anchor_id),
+                )
+                .where(
                     TeamAnchorModel.tenant_key == team.tenant_key,
                     TeamAnchorModel.team_id == team.team_id,
                     TeamAnchorModel.is_active.is_(True),
-                    TeamAnchorModel.first_live_date.is_(None),
+                    AnchorModel.first_live_date.is_(None),
                 )
             ).all()
         ],

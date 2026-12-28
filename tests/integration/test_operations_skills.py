@@ -105,6 +105,7 @@ def test_anchor_xlsx_ingest_and_support_guard() -> None:
             AnchorModel(
                 tenant_key="tenant-1", anchor_id="anc-a", stage_name="沉星",
                 real_name="苏星", aliases=[], status="active",
+                first_live_date=date(2026, 12, 15) - timedelta(days=44),
             ),
             AnchorModel(
                 tenant_key="tenant-1", anchor_id="anc-b", stage_name="锦澄",
@@ -115,7 +116,8 @@ def test_anchor_xlsx_ingest_and_support_guard() -> None:
         first_live = biz - timedelta(days=44)
         session.add(TeamAnchorModel(
             tenant_key="tenant-1", team_id="team-1", anchor_id="anc-a",
-            first_live_date=first_live, joined_at=first_live, is_active=True,
+            first_live_date=first_live, joined_at=first_live + timedelta(days=5),
+            is_active=True,
         ))
         session.flush()
 

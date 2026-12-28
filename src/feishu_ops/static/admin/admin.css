@@ -445,3 +445,32 @@ code { background: #f5f6f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
   text-align: center;
   line-height: 1.6;
 }
+
+
+/* anchor photo preview lightbox */
+.anchor-photo-trigger {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: zoom-in;
+  line-height: 0;
+}
+.anchor-photo-trigger:hover .anchor-avatar,
+.anchor-photo-trigger:focus-visible .anchor-avatar {
+  box-shadow: 0 0 0 3px rgba(0, 149, 224, 0.25);
+}
+.anchor-photo-trigger:focus-visible { outline: none; }
+.photo-lightbox-modal {
+  width: auto;
+  max-width: min(92vw, 760px);
+  padding: 12px;
+}
+.photo-lightbox img {
+  display: block;
+  max-width: 100%;
+  max-height: 78vh;
+  margin: 0 auto;
+  border-radius: 8px;
+}

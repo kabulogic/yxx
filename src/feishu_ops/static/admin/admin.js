@@ -66,6 +66,16 @@ function closeOn(el, selector) {
   }));
 }
 
+function openAnchorPhotoPreview(url, name) {
+  if (!url) return;
+  const mask = modal(`<div class="photo-lightbox">
+    <img src="${esc(url)}" alt="${esc(name || '主播照片')}" />
+    <div class="modal-foot"><button type="button" class="btn" data-close>关闭</button></div>
+  </div>`, true);
+  mask.querySelector('.modal').classList.add('photo-lightbox-modal');
+  closeOn(mask, '[data-close]');
+}
+
 function formField(label, inputHtml, required = false, hint = '') {
   return `<div class="field"><label>${esc(label)}${required ? '<span class="required">*</span>' : ''}</label>${inputHtml}${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
 }
@@ -789,12 +799,12 @@ async function renderTeamDetail(main) {
       <div class="page-head" style="margin-bottom:10px"><h3 style="margin:0">团内主播（${team.anchors.length}）</h3>
         ${canEdit ? '<button class="btn btn-primary btn-small" id="add-team-anchor-btn">+ 添加主播</button>' : ''}</div>
       <div class="table-wrap"><table>
-        <thead><tr><th>主播</th><th>首播日期</th><th>离团日期</th><th>状态</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
+        <thead><tr><th>主播</th><th>入团日期</th><th>离团日期</th><th>状态</th>${canEdit ? '<th>操作</th>' : ''}</tr></thead>
         <tbody>${team.anchors.length ? team.anchors.map((a) => {
           const anchorStatus = teamAnchorStatusValue(a);
           return `<tr>
           <td>${esc(a.stage_name)}${a.real_name ? `<span class="muted small">（${esc(a.real_name)}）</span>` : ''}</td>
-          <td>${a.first_live_date ? esc(a.first_live_date) : '<span class="tag tag-orange">待补齐</span>'}</td>
+          <td>${a.joined_at ? esc(a.joined_at) : '<span class="tag tag-orange">待补齐</span>'}</td>
           <td>${esc(a.left_at || '—')}</td>
           <td>${teamAnchorStatusHtml(a)}</td>
           ${canEdit ? `<td><div class="actions">
@@ -840,8 +850,7 @@ async function renderTeamDetail(main) {
       const mask = modal(`<h3>添加主播到 ${esc(team.name)}</h3>
         <form id="ta-form">
           ${formField('主播', `<select id="ta-anchor">${options(available.map((a) => ({ value: a.anchor_id, label: `${a.stage_name}${a.real_name ? `（${a.real_name}）` : ''}` })), '', '请选择主播')}</select>`, true)}
-          ${formField('该团首播日期', '<input id="ta-first-live" type="date" />', false, '不填会标记为待补齐，不参与 30/45/60 天研判')}
-          ${formField('加入日期', '<input id="ta-joined" type="date" value="' + new Date().toISOString().slice(0, 10) + '" />')}
+          ${formField('入团日期', '<input id="ta-joined" type="date" value="' + new Date().toISOString().slice(0, 10) + '" />', true, '入团日期作为 30/45/60 天扶持周期的起始日期')}
           <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
         </form>`, true);
       closeOn(mask, '[data-close]');
@@ -850,7 +859,6 @@ async function renderTeamDetail(main) {
         try {
           await api(`/api/admin/teams/${teamId}/anchor`, { method: 'POST', body: {
             anchor_id: mask.querySelector('#ta-anchor').value,
-            first_live_date: mask.querySelector('#ta-first-live').value || null,
             joined_at: mask.querySelector('#ta-joined').value || null,
             is_active: true,
           }});
@@ -872,8 +880,7 @@ async function renderTeamDetail(main) {
           </select></div>`;
       const mask = modal(`<h3>编辑团-主播关系</h3>
         <form id="ta-edit-form">
-          ${formField('首播日期', `<input id="ta-first-live" type="date" value="${esc(anchor.first_live_date || '')}" />`)}
-          ${formField('加入日期', `<input id="ta-joined" type="date" value="${esc(anchor.joined_at || '')}" />`)}
+          ${formField('入团日期', `<input id="ta-joined" type="date" value="${esc(anchor.joined_at || '')}" />`)}
           ${formField('离团日期', `<input id="ta-left" type="date" value="${esc(anchor.left_at || '')}" />`)}
           ${statusField}
           <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">保存</button></div>
@@ -882,7 +889,6 @@ async function renderTeamDetail(main) {
       mask.querySelector('#ta-edit-form').addEventListener('submit', async (event) => {
         event.preventDefault();
         const payload = {
-          first_live_date: mask.querySelector('#ta-first-live').value || null,
           joined_at: mask.querySelector('#ta-joined').value || null,
           left_at: mask.querySelector('#ta-left').value || null,
         };
@@ -944,7 +950,7 @@ function genderLabel(gender) {
 
 function anchorAvatarHtml(anchor) {
   if (anchor.photo_url) {
-    return `<img class="anchor-avatar" src="${esc(anchor.photo_url)}" alt="${esc(anchor.stage_name)}" />`;
+    return `<button type="button" class="anchor-photo-trigger" data-anchor-photo="${esc(anchor.anchor_id)}" title="点击预览照片" aria-label="预览${esc(anchor.stage_name)}的照片"><img class="anchor-avatar" src="${esc(anchor.photo_url)}" alt="${esc(anchor.stage_name)}" /></button>`;
   }
   return `<div class="anchor-avatar placeholder">${esc((anchor.stage_name || '?').slice(0, 1))}</div>`;
 }
@@ -1028,6 +1034,7 @@ function anchorFormHtml(anchor) {
     ${formField('真实姓名', `<input id="anchor-real" type="text" value="${esc(anchor ? anchor.real_name || '' : '')}" />`)}
     ${formField('性别', `<select id="anchor-gender" required><option value=""${gender === 'unknown' ? ' selected' : ''} disabled>请选择</option><option value="male"${gender === 'male' ? ' selected' : ''}>男</option><option value="female"${gender === 'female' ? ' selected' : ''}>女</option></select>`)}
     ${formField('状态', `<select id="anchor-status"><option value="trial"${!anchor || anchor.status === 'trial' ? ' selected' : ''}>试播</option><option value="active"${anchor && anchor.status === 'active' ? ' selected' : ''}>在播</option><option value="suspended"${anchor && anchor.status === 'suspended' ? ' selected' : ''}>停播</option><option value="terminated"${anchor && anchor.status === 'terminated' ? ' selected' : ''}>解约</option></select>`)}
+    ${formField('首播日期', `<input id="anchor-first-live" type="date" value="${esc(anchor && anchor.first_live_date ? anchor.first_live_date : '')}" />`, false, '选填，不能晚于今天')}
   `;
 }
 
@@ -1109,6 +1116,7 @@ async function renderAnchors(main) {
         real_name: mask.querySelector('#anchor-real').value.trim() || null,
         gender,
         status: mask.querySelector('#anchor-status').value,
+        first_live_date: mask.querySelector('#anchor-first-live').value || null,
       };
       if (photoData) payload.photo = photoData;
       else if (anchor && removePhoto) payload.photo_remove = true;
@@ -1124,7 +1132,7 @@ async function renderAnchors(main) {
 
   function openAnchorImportModal() {
     const mask = modal(`<h3>批量导入主播（Excel / 图片）</h3>
-      <div class="alert alert-info">可一次选择多个文件：<br/>• 只选 Excel：按 Excel 更新/新建主播信息；<br/>• 只选图片：按图片文件名作为艺名建档；<br/>• Excel 和图片一起选：Excel 更新信息，图片按文件名补充或更新照片。<br/>图片命名需与艺名一致，支持 jpg/jpeg/png/webp；可先下载模板按格式填写 Excel；模板中的「首播日期」会按所属团写入团内主播关系。</div>
+      <div class="alert alert-info">可一次选择多个文件：<br/>• 只选 Excel：按 Excel 更新/新建主播信息；<br/>• 只选图片：按图片文件名作为艺名建档；<br/>• Excel 和图片一起选：Excel 更新信息，图片按文件名补充或更新照片。<br/>图片命名需与艺名一致，支持 jpg/jpeg/png/webp；可先下载模板按格式填写 Excel；模板中的「首播日期」会写入主播档案。</div>
       <form id="anchor-import-form">
         <div class="field">
           <label>选择文件<span class="required">*</span></label>
@@ -1328,15 +1336,16 @@ async function renderAnchors(main) {
     const active = (key) => (filters[filterKeys[key]] || []).length > 0;
     const filterHeader = (key, label) => `<th><div class="col-head${active(key) ? ' active' : ''}" data-filter-trigger="${key}" role="button" tabindex="0" title="点击筛选${label}"><span>${label}</span><span class="filter-icon"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 3h12l-4.5 5v4.2l-3 1.3V8z"></path></svg></span></div></th>`;
     tableWrap.innerHTML = `<table>
-      <thead><tr>${filterHeader('photo', '照片')}${filterHeader('stage', '艺名')}${filterHeader('real', '真实姓名')}${filterHeader('gender', '性别')}${filterHeader('team', '所属团')}${filterHeader('status', '状态')}${canEdit ? '<th>操作</th>' : ''}</tr></thead>
+      <thead><tr>${filterHeader('photo', '照片')}${filterHeader('stage', '艺名')}${filterHeader('real', '真实姓名')}${filterHeader('gender', '性别')}<th>首播日期</th>${filterHeader('team', '所属团')}${filterHeader('status', '状态')}${canEdit ? '<th>操作</th>' : ''}</tr></thead>
       <tbody>${filtered.length ? filtered.map((a) => `<tr>
         <td>${anchorAvatarHtml(a)}</td>
         <td>${esc(a.stage_name)}</td><td>${esc(a.real_name || '—')}</td>
         <td>${genderLabel(a.gender)}</td>
-        <td>${(a.teams || []).map((t) => `<span class="chip">${esc(t.name)}${t.first_live_date ? `（${esc(t.first_live_date)}）` : '（首播待补）'}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
+        <td>${a.first_live_date ? esc(a.first_live_date) : '<span class="tag tag-orange">待补齐</span>'}</td>
+        <td>${(a.teams || []).map((t) => `<span class="chip">${esc(t.name)}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
         <td><span class="tag ${a.status === 'active' ? 'tag-green' : a.status === 'trial' ? 'tag-blue' : a.status === 'suspended' ? 'tag-orange' : 'tag-red'}">${a.status === 'active' ? '在播' : a.status === 'trial' ? '试播' : a.status === 'suspended' ? '停播' : '解约'}</span></td>
         ${canEdit ? `<td><button class="btn-link" data-edit-anchor="${esc(a.anchor_id)}">编辑</button></td>` : ''}
-      </tr>`).join('') : `<tr><td colspan="${canEdit ? 7 : 6}"><div class="empty">${hasFilter ? '没有符合条件的主播' : '还没有主播'}</div></td></tr>`}</tbody></table>`;
+      </tr>`).join('') : `<tr><td colspan="${canEdit ? 8 : 7}"><div class="empty">${hasFilter ? '没有符合条件的主播' : '还没有主播'}</div></td></tr>`}</tbody></table>`;
     tableWrap.querySelectorAll('[data-filter-trigger]').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -1349,6 +1358,10 @@ async function renderAnchors(main) {
         }
       });
     });
+    tableWrap.querySelectorAll('[data-anchor-photo]').forEach((btn) => btn.addEventListener('click', () => {
+      const anchor = anchors.find((a) => a.anchor_id === btn.dataset.anchorPhoto);
+      if (anchor && anchor.photo_url) openAnchorPhotoPreview(anchor.photo_url, anchor.stage_name);
+    }));
     if (canEdit) {
       tableWrap.querySelectorAll('[data-edit-anchor]').forEach((btn) => btn.addEventListener('click', () => {
         openAnchorForm(anchors.find((a) => a.anchor_id === btn.dataset.editAnchor));

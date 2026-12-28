@@ -88,6 +88,7 @@ class AnchorCreateRequest(StrictModel):
     real_name: str | None = Field(default=None, max_length=128)
     gender: str = Field(default="unknown", max_length=16)
     photo: str | None = None
+    first_live_date: date | None = None
     aliases: list[str] = Field(default_factory=list)
     status: str = Field(default="active", max_length=16)
 
@@ -98,6 +99,7 @@ class AnchorUpdateRequest(StrictModel):
     gender: str | None = Field(default=None, max_length=16)
     photo: str | None = None
     photo_remove: bool = False
+    first_live_date: date | None = None
     aliases: list[str] | None = None
     status: str | None = Field(default=None, max_length=16)
 

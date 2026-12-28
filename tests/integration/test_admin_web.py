@@ -156,12 +156,27 @@ async def test_admin_web_full_flow(tmp_path) -> None:
                 "gender": "female",
                 "photo": sample_photo,
                 "aliases": ["苏星（沉星）"],
+                "first_live_date": "2026-11-02",
             },
         )
         assert anchor_response.status_code == 200, anchor_response.text
         anchor = anchor_response.json()
         assert anchor["gender"] == "female"
         assert anchor["photo_url"]
+        assert anchor["first_live_date"] == "2026-11-02"
+        update_live = await director_client.patch(
+            f"/api/admin/anchors/{anchor['anchor_id']}",
+            headers=auth_headers(csrf),
+            json={"first_live_date": "2026-11-03"},
+        )
+        assert update_live.status_code == 200, update_live.text
+        assert update_live.json()["first_live_date"] == "2026-11-03"
+        future_live = await director_client.patch(
+            f"/api/admin/anchors/{anchor['anchor_id']}",
+            headers=auth_headers(csrf),
+            json={"first_live_date": "2099-01-01"},
+        )
+        assert future_live.status_code == 400
         photo_response = await director_client.get(anchor["photo_url"])
         assert photo_response.status_code == 200
         assert photo_response.headers["content-type"] == "image/png"
@@ -918,6 +933,8 @@ async def test_anchor_excel_import(tmp_path) -> None:
         by_name = {item["stage_name"]: item for item in anchors.json()}
         assert by_name["导入主播A"]["gender"] == "male"
         assert by_name["导入主播A"]["status"] == "active"
+        assert by_name["导入主播A"]["first_live_date"] == "2026-12-01"
+        assert by_name["导入主播B"]["first_live_date"] == "2026-12-02"
         assert by_name["导入主播A"]["teams"][0]["first_live_date"] == "2026-12-01"
         assert by_name["导入主播B"]["teams"][0]["name"] in {"导入团1", "导入团2"}
         assert {team["first_live_date"] for team in by_name["导入主播B"]["teams"]} == {"2026-12-02"}

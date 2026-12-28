@@ -300,6 +300,7 @@ class AnchorModel(Base):
     real_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     gender: Mapped[str] = mapped_column(String(16), default="unknown")
     photo_data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    first_live_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     aliases: Mapped[list[str]] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(16), default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)

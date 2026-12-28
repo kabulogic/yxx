@@ -353,6 +353,7 @@ def _anchor_to_dict(anchor: AnchorModel, teams: list[dict[str, Any]] | None = No
         "real_name": anchor.real_name,
         "gender": anchor.gender or "unknown",
         "photo_url": photo_url,
+        "first_live_date": anchor.first_live_date.isoformat() if anchor.first_live_date else None,
         "aliases": list(anchor.aliases or []),
         "status": anchor.status,
         "teams": teams or [],
@@ -1466,6 +1467,8 @@ def create_anchor(
         _fail(400, "主播状态不合法")
     if payload.gender not in GENDERS:
         _fail(400, "主播性别不合法")
+    if payload.first_live_date and payload.first_live_date > date.today():
+        _fail(400, "首播日期不能晚于今天")
     anchor = AnchorModel(
         tenant_key=tenant_key,
         anchor_id=new_id("anc"),
@@ -1473,6 +1476,7 @@ def create_anchor(
         real_name=(payload.real_name or "").strip() or None,
         gender=payload.gender,
         photo_data=_clean_photo(payload.photo) if payload.photo else None,
+        first_live_date=payload.first_live_date,
         aliases=_clean_aliases(payload.aliases),
         status=payload.status,
     )
@@ -1519,6 +1523,11 @@ def update_anchor(
     elif "photo" in fields_set and payload.photo is not None:
         before["photo"] = "updated"
         anchor.photo_data = _clean_photo(payload.photo)
+    if "first_live_date" in fields_set:
+        if payload.first_live_date and payload.first_live_date > date.today():
+            _fail(400, "首播日期不能晚于今天")
+        before["first_live_date"] = anchor.first_live_date.isoformat() if anchor.first_live_date else None
+        anchor.first_live_date = payload.first_live_date
     if "aliases" in fields_set and payload.aliases is not None:
         before["aliases"] = list(anchor.aliases or [])
         anchor.aliases = _clean_aliases(payload.aliases)
@@ -1550,12 +1559,15 @@ def add_team_anchor(
     actor: UserModel,
 ) -> dict[str, Any]:
     _team_or_404(session, tenant_key, team_id)
-    _anchor_or_404(session, tenant_key, payload.anchor_id)
+    anchor = _anchor_or_404(session, tenant_key, payload.anchor_id)
     if payload.first_live_date and payload.first_live_date > date.today():
         _fail(400, "首播日期不能晚于今天")
     joined = payload.joined_at or date.today()
     if payload.first_live_date and payload.first_live_date > joined:
         _fail(400, "首播日期不能晚于加入日期")
+    if payload.first_live_date and anchor.first_live_date is None:
+        # 兼容旧接口：团队接口传入的首播日期同步到主播档案。
+        anchor.first_live_date = payload.first_live_date
     link = session.get(TeamAnchorModel, (tenant_key, team_id, payload.anchor_id))
     new_status = "active" if payload.is_active else "terminated"
     if link is None:
@@ -1604,13 +1616,15 @@ def update_team_anchor(
     actor: UserModel,
 ) -> dict[str, Any]:
     _team_or_404(session, tenant_key, team_id)
-    _anchor_or_404(session, tenant_key, anchor_id)
+    anchor = _anchor_or_404(session, tenant_key, anchor_id)
     link = session.get(TeamAnchorModel, (tenant_key, team_id, anchor_id))
     if link is None:
         _fail(404, "该主播不在团内")
     if "first_live_date" in fields_set:
         if payload.first_live_date and payload.first_live_date > date.today():
             _fail(400, "首播日期不能晚于今天")
+        if payload.first_live_date and anchor.first_live_date is None:
+            anchor.first_live_date = payload.first_live_date
         link.first_live_date = payload.first_live_date
     if "joined_at" in fields_set and payload.joined_at is not None:
         link.joined_at = payload.joined_at
@@ -2606,7 +2620,7 @@ def build_anchor_import_template() -> bytes:
         ["性别", "从下拉枚举选择：男 / 女；新建主播必填，更新时留空表示不修改。"],
         ["状态", "从下拉枚举选择：试播 / 在播 / 停播 / 解约；新建时留空默认“试播”。"],
         ["所属团", "选填。多个团队用中文顿号、逗号或斜杠分隔；只加入所列团队，不移除已有团队。"],
-        ["首播日期", "选填，格式 YYYY-MM-DD。按所属团写入团内主播的首播日期；留空表示待补齐。填写首播日期时必须填写所属团。"],
+        ["首播日期", "选填，格式 YYYY-MM-DD。写入主播档案的首播日期；留空表示不修改。"],
         ["照片", "Excel 模板不含照片字段。如需照片，请在批量导入时一起选择图片文件（文件名=艺名），或在主播管理中单独上传。"],
         ["导入规则", "按艺名匹配已有主播并更新；同一次导入中重复艺名按最后一行生效。"],
     ]:
@@ -2794,8 +2808,6 @@ def import_anchors(
                     _fail(400, f"所属团不存在：{team_name}")
                 if team not in matched_teams:
                     matched_teams.append(team)
-            if first_live_date is not None and not matched_teams:
-                _fail(400, "填写首播日期时必须填写所属团")
             gender_value = _import_bool(gender_text) if gender_text else None
             status_value = _import_status(status_text) if status_text else None
             photo_data = _import_photo(photo_text) if photo_text else None
@@ -2810,6 +2822,7 @@ def import_anchors(
                     real_name=real_name,
                     gender=gender_value,
                     photo_data=photo_data,
+                    first_live_date=first_live_date,
                     aliases=[],
                     status=status_value or "trial",
                 )
@@ -2826,6 +2839,8 @@ def import_anchors(
                     anchor.status = status_value
                 if photo_data is not None:
                     anchor.photo_data = photo_data
+                if first_live_date is not None:
+                    anchor.first_live_date = first_live_date
                 updated += 1
             for team in matched_teams:
                 link = session.get(TeamAnchorModel, (tenant_key, team.team_id, anchor.anchor_id))
