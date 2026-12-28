@@ -49,12 +49,21 @@ class FeishuAdminClient:
             raise FeishuClientError("飞书应用未配置，请设置 FEISHU_APP_ID / FEISHU_APP_SECRET")
 
     def _json(self, response: httpx.Response) -> dict[str, Any]:
-        if response.status_code >= 400:
-            raise FeishuClientError(f"飞书接口返回 HTTP {response.status_code}")
         try:
             payload = response.json()
         except ValueError as exc:
+            if response.status_code >= 400:
+                raise FeishuClientError(f"飞书接口返回 HTTP {response.status_code}") from exc
             raise FeishuClientError("飞书接口返回内容无法解析") from exc
+        if response.status_code >= 400:
+            if isinstance(payload, dict):
+                message = payload.get("msg") or payload.get("message")
+                code = payload.get("code")
+                if message:
+                    raise FeishuClientError(
+                        f"飞书接口返回 HTTP {response.status_code}：{message}（code {code}）"
+                    )
+            raise FeishuClientError(f"飞书接口返回 HTTP {response.status_code}")
         if not isinstance(payload, dict):
             raise FeishuClientError("飞书接口返回格式异常")
         if payload.get("code", 0) not in (0, None):
