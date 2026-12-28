@@ -1228,6 +1228,12 @@ async def test_team_anchor_status_and_transfer_scope(tmp_path) -> None:
         assert target_anchor["team_status"] == "active"
         assert target_anchor["is_active"] is True
         assert target_anchor["first_live_date"] is None
+        listed = await supervisor_client.get("/api/admin/anchors")
+        assert listed.status_code == 200
+        listed_anchor = next(
+            item for item in listed.json() if item["anchor_id"] == anchor["anchor_id"]
+        )
+        assert [team["name"] for team in listed_anchor["teams"]] == ["B团"]
 
         # A transferred link cannot be transferred again.
         second = await supervisor_client.post(
@@ -1266,6 +1272,12 @@ async def test_team_anchor_status_and_transfer_scope(tmp_path) -> None:
             json={"status": "terminated"},
         )
         assert terminated.status_code == 200
+        listed_after_terminate = await supervisor_client.get("/api/admin/anchors")
+        listed_anchor2 = next(
+            item for item in listed_after_terminate.json()
+            if item["anchor_id"] == anchor2["anchor_id"]
+        )
+        assert [team["name"] for team in listed_anchor2["teams"]] == ["A团"]
         back_active = await supervisor_client.patch(
             f"/api/admin/teams/{team_a['team_id']}/anchor/{anchor2['anchor_id']}",
             headers=auth_headers(csrf),

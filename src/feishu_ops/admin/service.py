@@ -1416,6 +1416,32 @@ def team_detail(session: Session, tenant_key: str, team_id: str) -> dict[str, An
     return data
 
 
+def _visible_anchor_links(links: list[TeamAnchorModel]) -> list[TeamAnchorModel]:
+    """Return the current team(s), or the last team for terminated anchors.
+
+    Transferred/suspended/terminated historical links must not all appear in the
+    anchor management "所属团" column. Active/suspended links are current; when
+    there is none, keep the most recent terminated/transferred link.
+    """
+    if not links:
+        return []
+    current = [
+        link for link in links
+        if link.status in {"active", "suspended"} or link.is_active
+    ]
+    if current:
+        return current
+    return [
+        max(
+            links,
+            key=lambda link: (
+                link.left_at or link.joined_at or date.min,
+                link.joined_at or date.min,
+            ),
+        )
+    ]
+
+
 def list_anchors(
     session: Session, tenant_key: str, accessible_ids: list[str] | None = None
 ) -> list[dict[str, Any]]:
@@ -1431,14 +1457,14 @@ def list_anchors(
     ).all()
     links_by_anchor: dict[str, list[TeamAnchorModel]] = {}
     for link in links:
-        if accessible_ids is not None and link.team_id not in accessible_ids:
-            continue
         links_by_anchor.setdefault(link.anchor_id, []).append(link)
     result = []
     for anchor in anchors:
-        anchor_links = links_by_anchor.get(anchor.anchor_id, [])
-        if accessible_ids is not None and not anchor_links:
-            continue
+        anchor_links = _visible_anchor_links(links_by_anchor.get(anchor.anchor_id, []))
+        if accessible_ids is not None:
+            anchor_links = [link for link in anchor_links if link.team_id in accessible_ids]
+            if not anchor_links:
+                continue
         team_items = [
             {
                 "team_id": link.team_id,
