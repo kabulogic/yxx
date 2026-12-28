@@ -22,6 +22,11 @@ class TeamSelection:
     message: str
     team_name: str | None = None
     upload_groups: tuple[str, ...] = ()
+    candidates: tuple[str, ...] = ()
+
+
+def _normalize_team_text(value: str) -> str:
+    return re.sub(r"[\s\-_—–·.()（）\[\]【】]+", "", value.casefold())
 
 
 def _selection_operator_id(request: AgentRequest) -> str | None:
@@ -51,14 +56,58 @@ def select_team(session: Session, request: AgentRequest, order: str) -> TeamSele
         return None
     if not request.operator_id:
         return TeamSelection("无法确认飞书发送者身份。")
-    team = session.scalar(select(PiTeamModel).where(
-        PiTeamModel.tenant_key == request.tenant_key, PiTeamModel.name == match[1].strip(),
-        PiTeamModel.active.is_(True),
-    ))
-    if team is None:
+    query = match[1].strip()
+    normalized = _normalize_team_text(query)
+    if not normalized:
         return TeamSelection("团队不可用，请核对团队名称或联系管理员。")
-    context = ToolContext(request.tenant_key, request.operator_id, request.run_id, team.team_id)
+    teams = session.scalars(select(PiTeamModel).where(
+        PiTeamModel.tenant_key == request.tenant_key,
+        PiTeamModel.active.is_(True),
+    )).all()
+
+    def names(team: PiTeamModel) -> list[str]:
+        return [team.name, *(str(alias) for alias in (team.aliases or []) if alias)]
+
+    exact = [
+        team for team in teams
+        if any(_normalize_team_text(name) == normalized for name in names(team))
+    ]
+    if exact:
+        matches = exact
+    else:
+        matches = [
+            team for team in teams
+            if any(
+                normalized in _normalize_team_text(name)
+                or _normalize_team_text(name) in normalized
+                for name in names(team)
+            )
+        ]
+    if not matches:
+        return TeamSelection("团队不可用，请核对团队名称或联系管理员。")
     permissions = OperatorPermissionRepository(session)
+    authorized = [
+        team for team in matches
+        if permissions.authorize(
+            request.tenant_key, request.operator_id, "artifact", "analyze", team.team_id,
+        )
+    ]
+    if not authorized:
+        return TeamSelection("团队不可用，请核对团队名称或联系管理员。")
+    if len(authorized) > 1:
+        lines = ["找到多个匹配团队，请重新输入更完整的团名："]
+        for team in authorized[:20]:
+            aliases = [str(alias).strip() for alias in (team.aliases or []) if str(alias).strip()]
+            suffix = f"（别名：{'、'.join(aliases)}）" if aliases else ""
+            lines.append(f"- {team.name}{suffix}")
+        if len(authorized) > 20:
+            lines.append(f"... 共 {len(authorized)} 个")
+        lines.append("请重新输入更完整的团队名称并确认。")
+        return TeamSelection(
+            "\n".join(lines), candidates=tuple(team.name for team in authorized),
+        )
+    team = authorized[0]
+    context = ToolContext(request.tenant_key, request.operator_id, request.run_id, team.team_id)
     try:
         ToolAuthorization(permissions).require(context, "artifact", "analyze")
     except ToolAuthorizationError:

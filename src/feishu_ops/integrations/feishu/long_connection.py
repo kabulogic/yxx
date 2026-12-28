@@ -28,6 +28,7 @@ from feishu_ops.delivery.pi_cards import (
     CONFIRM_TEAM_ACTION,
     UPLOAD_MENU_KEY,
     team_upload_card,
+    team_upload_form,
 )
 from feishu_ops.integrations.feishu.apps import FeishuAppCredentials, list_runtime_apps
 from feishu_ops.persistence.database import create_database_engine, create_session_factory
@@ -328,11 +329,23 @@ class LongConnectionListener:
         request = build_agent_request(envelope, f"card-{header.event_id}")
         with self.session_factory() as session:
             selection = select_team(session, request, event_order(envelope))
-            if not selection or not selection.team_name:
+            if selection and selection.team_name:
+                session.commit()
+            message = selection.message if selection else "请核对团名。"
+            candidates = tuple(selection.candidates) if selection else ()
+        if not selection or not selection.team_name:
+            if candidates:
                 return P2CardActionTriggerResponse({
-                    "toast": {"type": "error", "content": selection.message if selection else "请核对团名。"},
+                    "card": {
+                        "type": "raw",
+                        "data": team_upload_form(
+                            operator_id, message.splitlines(), title="请选择团队",
+                        ),
+                    },
                 })
-            session.commit()
+            return P2CardActionTriggerResponse({
+                "toast": {"type": "error", "content": message},
+            })
         return P2CardActionTriggerResponse({
             "card": {"type": "raw", "data": team_upload_card(selection.team_name, selection.upload_groups)},
         })

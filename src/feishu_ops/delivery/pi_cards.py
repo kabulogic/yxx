@@ -35,8 +35,10 @@ def safe_label(value: object) -> str:
     return re.sub(r"([\\*_~|\[\]])", r"\\\1", html.escape(text))[:160]
 
 
-def team_upload_form(operator_id: str) -> dict[str, Any]:
-    card = _card("上传素材", ["**团名**"])
+def team_upload_form(
+    operator_id: str, lines: list[str] | None = None, title: str = "上传素材",
+) -> dict[str, Any]:
+    card = _card(title, lines or ["**团名**"])
     card["body"]["elements"].append({
         "tag": "form",
         "name": "upload_team",

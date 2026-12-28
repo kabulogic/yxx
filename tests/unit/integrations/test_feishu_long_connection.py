@@ -152,3 +152,48 @@ def test_performance_preview_confirm_enqueues_worker_task() -> None:
             "feishu_ops.confirm_performance_import",
             args=["tenant-1", "t1", "artifact-preview", "ou-1", "ev-confirm"],
         )
+
+
+def test_upload_team_form_lists_ambiguous_matches_and_asks_again() -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions.begin() as session:
+        session.add_all([
+            PiTeamModel(tenant_key="tenant-1", team_id="t-x", name="258-X"),
+            PiTeamModel(tenant_key="tenant-1", team_id="t-y", name="258-Y"),
+        ])
+    with sessions() as session:
+        permissions = OperatorPermissionRepository(session)
+        permissions.grant("tenant-1", "ou-1", "operator", "artifact", ["analyze"], ["t-x", "t-y"])
+    listener = LongConnectionListener(
+        Settings(), sessions,
+        apps=[FeishuAppCredentials("app-1", "secret-1", None, "tenant")],
+    )
+    fields = team_upload_form("ou-1")["body"]["elements"][-1]["elements"]
+    action = fields[1]["value"]
+
+    def submit(team: str) -> P2CardActionTrigger:
+        return P2CardActionTrigger({
+            "header": {
+                "app_id": "app-1", "tenant_key": "tenant-1", "event_id": "form-ambiguous",
+                "create_time": "1797660001234000",
+            },
+            "event": {
+                "operator": {"open_id": "ou-1"}, "context": {"open_chat_id": "oc-1"},
+                "action": {"value": action, "form_value": {fields[0]["name"]: team}},
+            },
+        })
+
+    ambiguous = listener.handle_card_action(submit("258"))
+    assert ambiguous.card.type == "raw"
+    serialized = JSON.marshal(ambiguous, indent=None)
+    assert "请选择团队" in serialized and "258-X" in serialized and "258-Y" in serialized
+    with sessions() as session:
+        assert session.scalar(select(PiConversationModel)) is None
+
+    exact = listener.handle_card_action(submit("258-X"))
+    assert exact.card.type == "raw"
+    assert "团队已确认" in JSON.marshal(exact, indent=None)
+    with sessions() as session:
+        assert session.scalar(select(PiConversationModel)).team_id == "t-x"
