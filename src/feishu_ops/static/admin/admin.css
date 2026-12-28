@@ -474,3 +474,9 @@ code { background: #f5f6f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
   margin: 0 auto;
   border-radius: 8px;
 }
+
+
+/* team anchor name + photo */
+.team-anchor-name { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.team-anchor-name .anchor-avatar { width: 36px; height: 36px; flex: 0 0 36px; }
+.team-anchor-name .anchor-photo-trigger { flex: 0 0 36px; }

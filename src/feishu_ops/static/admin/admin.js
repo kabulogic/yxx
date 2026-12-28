@@ -803,7 +803,7 @@ async function renderTeamDetail(main) {
         <tbody>${team.anchors.length ? team.anchors.map((a) => {
           const anchorStatus = teamAnchorStatusValue(a);
           return `<tr>
-          <td>${esc(a.stage_name)}${a.real_name ? `<span class="muted small">（${esc(a.real_name)}）</span>` : ''}</td>
+          <td><div class="team-anchor-name">${anchorAvatarHtml(a)}<span>${esc(a.stage_name)}${a.real_name ? `<span class="muted small">（${esc(a.real_name)}）</span>` : ''}</span></div></td>
           <td>${a.joined_at ? esc(a.joined_at) : '<span class="tag tag-orange">待补齐</span>'}</td>
           <td>${esc(a.left_at || '—')}</td>
           <td>${teamAnchorStatusHtml(a)}</td>
@@ -818,6 +818,10 @@ async function renderTeamDetail(main) {
     </div>`;
 
   document.getElementById('back-teams').addEventListener('click', () => { state.view = 'teams'; renderShell(); });
+  main.querySelectorAll('[data-anchor-photo]').forEach((btn) => btn.addEventListener('click', () => {
+    const anchor = team.anchors.find((a) => a.anchor_id === btn.dataset.anchorPhoto);
+    if (anchor && anchor.photo_url) openAnchorPhotoPreview(anchor.photo_url, anchor.stage_name);
+  }));
   if (canEdit) {
     document.getElementById('edit-team-btn').addEventListener('click', async () => {
       const users = await api('/api/admin/users');

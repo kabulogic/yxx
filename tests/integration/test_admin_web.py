@@ -193,6 +193,7 @@ async def test_admin_web_full_flow(tmp_path) -> None:
         )
         assert add_anchor.status_code == 200, add_anchor.text
         assert add_anchor.json()["anchors"][0]["first_live_date"] == "2026-11-02"
+        assert add_anchor.json()["anchors"][0]["photo_url"]
 
         grant_response = await director_client.post(
             f"/api/admin/users/{operator['user_id']}/permissions",

@@ -342,11 +342,15 @@ def _team_to_dict(
     }
 
 
+def _anchor_photo_url(anchor: AnchorModel) -> str | None:
+    if not anchor.photo_data:
+        return None
+    version = int(anchor.updated_at.timestamp()) if anchor.updated_at else 0
+    return f"/api/admin/anchors/{anchor.anchor_id}/photo?v={version}"
+
+
 def _anchor_to_dict(anchor: AnchorModel, teams: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    photo_url = None
-    if anchor.photo_data:
-        version = int(anchor.updated_at.timestamp()) if anchor.updated_at else 0
-        photo_url = f"/api/admin/anchors/{anchor.anchor_id}/photo?v={version}"
+    photo_url = _anchor_photo_url(anchor)
     return {
         "anchor_id": anchor.anchor_id,
         "stage_name": anchor.stage_name,
@@ -1397,6 +1401,7 @@ def team_detail(session: Session, tenant_key: str, team_id: str) -> dict[str, An
             "real_name": anchor.real_name,
             "aliases": list(anchor.aliases or []),
             "status": anchor.status,
+            "photo_url": _anchor_photo_url(anchor),
             "first_live_date": link.first_live_date.isoformat() if link.first_live_date else None,
             "joined_at": link.joined_at.isoformat() if link.joined_at else None,
             "left_at": link.left_at.isoformat() if link.left_at else None,
