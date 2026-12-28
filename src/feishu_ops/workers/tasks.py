@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from sqlalchemy import select
 
-from feishu_ops.api.feishu_events import parse_event
+from feishu_ops.api.feishu_events import EventEnvelope, parse_event
 from feishu_ops.application.agent_attachments import AgentAttachmentService
 from feishu_ops.application.agent_runtime import AgentRunService
 from feishu_ops.application.chat_data import answer_chat
@@ -35,6 +35,22 @@ from feishu_ops.skills.operations import compute_anchor_support_guard_for_all_te
 from feishu_ops.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
+
+
+def _event_mentions(event: EventEnvelope) -> list[dict[str, Any]]:
+    message = event.payload.get("event", {}).get("message", {})
+    mentions = message.get("mentions") if isinstance(message, dict) else None
+    if not isinstance(mentions, list):
+        return []
+    return [mention for mention in mentions if isinstance(mention, dict)]
+
+
+def _mentions_bot(mentions: list[dict[str, Any]], bot_open_id: str) -> bool:
+    for mention in mentions:
+        identity = mention.get("id")
+        if isinstance(identity, dict) and identity.get("open_id") == bot_open_id:
+            return True
+    return False
 
 
 @celery_app.task(  # type: ignore[untyped-decorator]
@@ -96,6 +112,20 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
     pi = PiAgentClient(settings.pi_agent_url, settings.pi_agent_timeout_seconds)
 
     async def process() -> None:
+        if event.chat_type != "p2p":
+            mentions = _event_mentions(event)
+            if not mentions:
+                return
+            try:
+                bot_open_id = await feishu_client.bot_open_id()
+            except Exception:
+                logger.warning(
+                    "group message skipped: failed to resolve bot identity message_id=%s",
+                    event.message_id, exc_info=True,
+                )
+                return
+            if not _mentions_bot(mentions, bot_open_id):
+                return
         if event.message_type == "folder":
             await CardSender(feishu_client).send_text_for_message(
                 event, "飞书只向机器人提供文件夹名称。请将整个文件夹压缩为 ZIP 后发送。",

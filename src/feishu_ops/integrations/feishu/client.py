@@ -6,6 +6,8 @@ import httpx
 
 from feishu_ops.integrations.feishu.auth import TenantTokenProvider
 
+_BOT_OPEN_ID_CACHE: dict[str, str] = {}
+
 
 class FeishuClient:
     def __init__(
@@ -15,6 +17,18 @@ class FeishuClient:
     ) -> None:
         self.token_provider = token_provider
         self.client = client or httpx.AsyncClient(base_url="https://open.feishu.cn")
+
+    async def bot_open_id(self) -> str:
+        cached = _BOT_OPEN_ID_CACHE.get(self.token_provider.app_id)
+        if cached:
+            return cached
+        payload = await self._request("GET", "/open-apis/bot/v3/info")
+        bot = payload.get("bot") or payload.get("data") or {}
+        open_id = bot.get("open_id") if isinstance(bot, dict) else None
+        if not isinstance(open_id, str) or not open_id:
+            raise TypeError("Feishu API response did not include a bot open_id")
+        _BOT_OPEN_ID_CACHE[self.token_provider.app_id] = open_id
+        return open_id
 
     async def send_message(
         self,

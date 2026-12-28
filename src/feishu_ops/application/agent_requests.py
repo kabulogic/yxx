@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -65,12 +66,21 @@ def build_agent_request(
         chat_id=event.chat_id,
         chat_type=event.chat_type,
         message_id=event.message_id,
-        message=_message_text(event.content, rich_text=event.message_type == "post"),
+        message=_clean_message_text(
+            _message_text(event.content, rich_text=event.message_type == "post"),
+        ),
         attachments=tuple(attachments or []),
         business_date=business_date,
         team_id=team_id,
         permissions=tuple(permissions or []),
     )
+
+
+_MENTION_TOKEN = re.compile(r"@_user_\d+\s*")
+
+
+def _clean_message_text(text: str) -> str:
+    return _MENTION_TOKEN.sub("", text).strip()
 
 
 def _message_text(content: str, *, rich_text: bool = False) -> str:
@@ -98,10 +108,12 @@ def _post_text(post: Any) -> str:
             return ""
         parts: list[str] = []
         for element in row:
-            if (
-                not isinstance(element, dict) or element.get("tag") != "text"
-                or not isinstance(element.get("text"), str)
-            ):
+            if not isinstance(element, dict):
+                return ""
+            tag = element.get("tag")
+            if tag == "at":
+                continue
+            if tag != "text" or not isinstance(element.get("text"), str):
                 return ""
             parts.append(str(element["text"]))
         lines.append("".join(parts))
