@@ -320,7 +320,7 @@ def celebration_copy(day: str, waves: float, team_name: str) -> tuple[str, str]:
         title = f"{day}喜报"
     wan = int(float(waves) // 100_000)
     team = " ".join(str(team_name or "").split()) or "团队"
-    return title, f"恭喜{team}单日突破{wan}万[撒花][撒花][撒花]"
+    return title, f"恭喜{team}单日突破{wan}万🎉🎉🎉"
 
 
 def celebration_png(

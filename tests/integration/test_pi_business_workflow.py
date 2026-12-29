@@ -376,7 +376,7 @@ async def test_celebration_image_goes_to_management_chat(tmp_path) -> None:
     assert feishu.messages[-1][3]["msg_type"] == "post"
     post = feishu.messages[-1][2]["zh_cn"]
     assert post["title"] == "2026年12月19日喜报"
-    assert post["content"][0][0]["text"] == "恭喜星光团单日突破3万[撒花][撒花][撒花]"
+    assert post["content"][0][0]["text"] == "恭喜星光团单日突破3万🎉🎉🎉"
     assert post["content"][1][0]["tag"] == "img"
     assert post["content"][1][0]["image_key"] == "image_key"
 
