@@ -258,7 +258,7 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 - 业绩表上传的喜报判断同样使用该阈值（替换原先写死的 300000）。
 - 幂等：按 `tenant_key + team_id + 业务日期` 使用固定 delivery key，已发送（有 message_id）则不重复发送；未发送的会重新排队。
 - 通知设置页面新增【喜报阈值（音浪）】输入，默认 `300000`，保存到 `notification_settings.celebration_threshold`；只在通知设置中配置，页面保留「通知群 + 喜报阈值 + 保存」。
-- 喜报图片：1080×1920 竖版海报，背景使用 `src/feishu_ops/delivery/assets/celebration_bg.jpg`，顶部圆形奖杯来自 `celebration_trophy.png`，字体为 `celebration_font.ttf`（Droid Sans Fallback）；文案包含「喜报」「热烈祝贺」、团名、日期、单日总音浪、阈值祝贺语。
+- 喜报图片：1080×1920 竖版海报，背景使用 `src/feishu_ops/delivery/assets/celebration_bg.jpg`，顶部圆形奖杯来自 `celebration_trophy.png`，字体为 `celebration_font.ttf`（Droid Sans Fallback）；文案包含「喜报」「热烈祝贺」、团名、日期、单日总音浪。海报下半区文案已整体放大，并移除底部“单日音浪突破 …，再创佳绩！”一行。
 - 迁移 `0013_celebration_threshold` 为 `notification_settings` 增加 `celebration_threshold` 字段（默认 300000）。
 
 ## 飞书组织切换
@@ -298,7 +298,7 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 
 - 喜报发送为飞书富文本（post）消息：标题 `2026年12月25日喜报`，正文 `恭喜XXXX团单日突破6万🎉🎉🎉`，并附上喜报海报图片。飞书富文本不解析 `[撒花]` 文字表情码，因此使用 Unicode 表情。
 - 换算规则：10 音浪 = 1 元，再按“万”向下取整。例如 62 万音浪 = 6.2 万元 → 突破 6 万；114 万音浪 = 11.4 万元 → 突破 11 万；101.1 万音浪 → 突破 10 万。
-- 喜报图片仍包含团队、日期、单日音浪数字和阈值文案。
+- 喜报图片包含团队、日期、单日音浪数字；不再显示底部阈值祝贺语。
 
 
 ## 主播首播日期与入团日期（2026-12-28）

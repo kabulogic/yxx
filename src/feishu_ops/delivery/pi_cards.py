@@ -334,18 +334,15 @@ def celebration_png(
     draw.ellipse((540 - radius, 300 - radius, 540 + radius, 300 + radius), outline="#F3D27A", width=10)
     draw.ellipse((540 - radius + 14, 300 - radius + 14, 540 + radius - 14, 300 + radius - 14), outline="#C8963E", width=3)
 
-    _draw_celebration_text(draw, 540, 690, "喜  报", 140, "#FFE9A8", "#9E5A12", 5)
-    _draw_celebration_text(draw, 540, 810, "热 烈 祝 贺", 48, "#FFF1C9", "#7A3B08", 2)
+    _draw_celebration_text(draw, 540, 760, "喜  报", 190, "#FFE9A8", "#9E5A12", 6)
+    _draw_celebration_text(draw, 540, 900, "热 烈 祝 贺", 64, "#FFF1C9", "#7A3B08", 2)
     if team_name:
-        size = _celebration_fit(team_name, 88, 920)
-        _draw_celebration_text(draw, 540, 950, team_name, size, "#FFFFFF", "#8C3A18", 4)
-    _draw_celebration_text(draw, 540, 1060, f"{day} 单日总音浪", 38, "#FFE9A8", "#6B2B08", 1)
+        size = _celebration_fit(team_name, 120, 940)
+        _draw_celebration_text(draw, 540, 1040, team_name, size, "#FFFFFF", "#8C3A18", 5)
+    _draw_celebration_text(draw, 540, 1175, f"{day} 单日总音浪", 52, "#FFE9A8", "#6B2B08", 2)
     waves_text = f"{waves:,.0f}"
-    size = _celebration_fit(waves_text, 128, 920)
-    _draw_celebration_text(draw, 540, 1190, waves_text, size, "#FFE9A8", "#9E5A12", 4)
-    footer = f"单日音浪突破 {threshold:,}，再创佳绩！"
-    size = _celebration_fit(footer, 32, 900)
-    _draw_celebration_text(draw, 540, 1300, footer, size, "#FFF3D0", "#6B2B08", 1)
+    size = _celebration_fit(waves_text, 176, 940)
+    _draw_celebration_text(draw, 540, 1340, waves_text, size, "#FFE9A8", "#9E5A12", 5)
     output = BytesIO()
     image.save(output, format="PNG", optimize=True)
     return output.getvalue()
