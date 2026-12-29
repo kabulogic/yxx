@@ -437,7 +437,8 @@ async def test_performance_preview_compares_and_trims_future_zero_rows(tmp_path)
     # The preview card is sent, but no celebration happens before confirmation.
     assert not feishu.images
     cards = [m[2] for m in feishu.messages if isinstance(m[2], dict)]
-    assert any("业绩表变更预览" in json.dumps(card, ensure_ascii=False) for card in cards)
+    assert any("业绩表更新确认" in json.dumps(card, ensure_ascii=False) for card in cards)
+    assert not any("数据库" in json.dumps(card, ensure_ascii=False) for card in cards)
     assert any("559,754" in json.dumps(card, ensure_ascii=False) for card in cards)
 
     await confirm_performance(service, sessions)

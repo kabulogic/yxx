@@ -293,14 +293,14 @@ class LongConnectionListener:
                     })
                 if artifact.validation_status == "valid":
                     return P2CardActionTriggerResponse({
-                        "toast": {"type": "info", "content": "这份业绩表已经确认写入过。"},
+                        "toast": {"type": "info", "content": "这份业绩表已经保存过，无需重复确认。"},
                     })
             celery_app.send_task(
                 "feishu_ops.confirm_performance_import",
                 args=[header.tenant_key, team_id, artifact_id, operator_id, header.event_id],
             )
             return P2CardActionTriggerResponse({
-                "toast": {"type": "info", "content": "已确认，正在写入业绩数据并重新生成分析..."},
+                "toast": {"type": "info", "content": "已确认，正在更新业绩数据并生成最新分析..."},
             })
         if action != CONFIRM_TEAM_ACTION:
             return P2CardActionTriggerResponse()

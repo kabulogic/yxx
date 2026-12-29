@@ -127,7 +127,7 @@ def test_schema_v2_cards_put_callback_buttons_directly_in_body() -> None:
     elements = preview["body"]["elements"]
     assert all(element["tag"] != "action" for element in elements)
     button = next(element for element in elements if element["tag"] == "button")
-    assert button["text"]["content"] == "确认写入数据库"
+    assert button["text"]["content"] == "确认并保存"
     callback = button["behaviors"][0]["value"]
     assert callback["action"] == "confirm_performance_import"
     assert callback["artifact_id"] == "artifact-1"

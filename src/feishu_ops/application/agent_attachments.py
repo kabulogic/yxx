@@ -657,7 +657,7 @@ class AgentAttachmentService:
                     },
                 ))
             session.flush()
-            return "已生成业绩表变更预览，请在下方卡片点击「确认写入数据库」。", [preview_key]
+            return "已读取业绩表，请在下方核对更新内容，确认无误后点击「确认并保存」。", [preview_key]
         artifact.validation_status = "valid"
         ingest_artifact_data(
             session,
@@ -836,14 +836,14 @@ class AgentAttachmentService:
         if issue:
             await self.feishu.send_message(
                 "open_id", operator_id,
-                {"text": f"业绩数据已写入数据库，但分析卡片未生成：{issue}"},
+                {"text": f"业绩数据已保存，但分析卡片未生成：{issue}"},
                 msg_type="text",
             )
             return
         if not queued:
             await self.feishu.send_message(
                 "open_id", operator_id,
-                {"text": "业绩数据已写入数据库。"}, msg_type="text",
+                {"text": "业绩数据已保存。"}, msg_type="text",
             )
             return
         envelope = EventEnvelope(

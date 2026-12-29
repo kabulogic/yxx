@@ -367,16 +367,16 @@ def performance_preview_card(
             f"有效数据范围：{preview['date_range']}（{preview.get('days_count', 0)} 天）"
         )
     lines.append(
-        f"本次将修改：新增日期 **{preview.get('added_date_count', 0)}** 天 · "
-        f"更新日期 **{preview.get('changed_date_count', 0)}** 天 · "
-        f"新增主播数据 **{preview.get('anchor_added_count', 0)}** 项 · "
-        f"更新主播数据 **{preview.get('anchor_changed_count', 0)}** 项"
+        f"本次将更新：新增日期 **{preview.get('added_date_count', 0)}** 天 · "
+        f"修改日期 **{preview.get('changed_date_count', 0)}** 天 · "
+        f"新增主播业绩 **{preview.get('anchor_added_count', 0)}** 条 · "
+        f"修改主播业绩 **{preview.get('anchor_changed_count', 0)}** 条"
     )
     if preview.get("unchanged_day_count"):
         lines.append(f"未变化：{preview['unchanged_day_count']} 天")
     changes = preview.get("changes") or []
     if changes:
-        lines.append("**变更明细：**")
+        lines.append("**更新明细：**")
         for change in changes[:12]:
             kind = change.get("kind")
             if kind == "date_added":
@@ -400,14 +400,14 @@ def performance_preview_card(
                     f"{change.get('old', 0):,} → {change.get('new', 0):,} 音浪"
                 )
         if len(changes) > 12:
-            lines.append(f"- 另有 {len(changes) - 12} 项变更")
+            lines.append(f"- 另有 {len(changes) - 12} 条更新")
     else:
         lines.append("与数据库已入库数据一致，没有需要修改的数据。")
-    lines.append("请确认以上变更后再写入数据库；确认后会重新生成月度业绩研判、扶持提醒和喜报。")
-    card = _card("业绩表变更预览", lines)
+    lines.append("请核对以上内容，确认无误后点击下方「确认并保存」。保存后会更新业绩数据，并自动生成最新的业绩分析和喜报。")
+    card = _card("业绩表更新确认", lines)
     card["header"]["template"] = "orange"
     card["body"]["elements"].append(_button(
-        "确认写入数据库", CONFIRM_PERFORMANCE_ACTION,
+        "确认并保存", CONFIRM_PERFORMANCE_ACTION,
         {
             "artifact_id": artifact_id,
             "team_id": team_id,
