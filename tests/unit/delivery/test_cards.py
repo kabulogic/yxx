@@ -109,3 +109,43 @@ def test_celebration_copy_converts_waves_to_wan() -> None:
     assert celebration_copy("2026-12-25", 1_011_015, "星光团")[1] == (
         "恭喜星光团单日突破10万[撒花][撒花][撒花]"
     )
+
+
+def test_schema_v2_cards_put_callback_buttons_directly_in_body() -> None:
+    from feishu_ops.delivery.pi_cards import anchor_approval_card, performance_preview_card
+
+    preview = performance_preview_card(
+        "258-X", "2026-12-29",
+        {
+            "date_range": "2026-12-01 ~ 2026-12-29", "days_count": 29,
+            "added_date_count": 1, "changed_date_count": 0,
+            "anchor_added_count": 2, "anchor_changed_count": 0,
+            "changes": [{"kind": "date_added", "date": "2026-12-29", "total": 310890}],
+        },
+        "artifact-1", "team-1", "ou-1",
+    )
+    elements = preview["body"]["elements"]
+    assert all(element["tag"] != "action" for element in elements)
+    button = next(element for element in elements if element["tag"] == "button")
+    assert button["text"]["content"] == "确认写入数据库"
+    callback = button["behaviors"][0]["value"]
+    assert callback["action"] == "confirm_performance_import"
+    assert callback["artifact_id"] == "artifact-1"
+
+    approval = anchor_approval_card(
+        {
+            "tenant_key": "tenant-1", "team_id": "team-1",
+            "pending_approvals": [{
+                "anchor_id": "anchor-1", "anchor_name": "沉星", "cycle_no": 1,
+                "tier_label": "超额审批档", "support_amount": 5000, "wave_total": 10000,
+            }],
+        },
+        "258-X", "2026-12-29",
+    )
+    buttons = [
+        element for element in approval["body"]["elements"]
+        if element.get("tag") == "button"
+    ]
+    assert [item["text"]["content"] for item in buttons] == ["通过", "驳回"]
+    assert all(item["behaviors"][0]["type"] == "callback" for item in buttons)
+    assert all(element.get("tag") != "action" for element in approval["body"]["elements"])

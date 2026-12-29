@@ -26,8 +26,14 @@ def _card(title: str, lines: list[str], buttons: list[dict[str, Any]] | None = N
         {"tag": "markdown", "content": line}
         for line in lines
     ]
-    if buttons:
-        elements.append({"tag": "action", "actions": buttons})
+    for button in buttons or []:
+        if "behaviors" not in button and isinstance(button.get("value"), dict):
+            button = {
+                **button,
+                "behaviors": [{"type": "callback", "value": button["value"]}],
+            }
+            button.pop("value", None)
+        elements.append(button)
     return {
         "schema": "2.0",
         "header": {"template": "blue", "title": {"tag": "plain_text", "content": title}},

@@ -409,18 +409,15 @@ def performance_preview_card(
     lines.append("请确认以上变更后再写入数据库；确认后会重新生成月度业绩研判、扶持提醒和喜报。")
     card = _card("业绩表变更预览", lines)
     card["header"]["template"] = "orange"
-    card["body"]["elements"].append({
-        "tag": "action",
-        "actions": [_button(
-            "确认写入数据库", CONFIRM_PERFORMANCE_ACTION,
-            {
-                "artifact_id": artifact_id,
-                "team_id": team_id,
-                "owner_open_id": owner_open_id,
-            },
-            "primary",
-        )],
-    })
+    card["body"]["elements"].append(_button(
+        "确认写入数据库", CONFIRM_PERFORMANCE_ACTION,
+        {
+            "artifact_id": artifact_id,
+            "team_id": team_id,
+            "owner_open_id": owner_open_id,
+        },
+        "primary",
+    ))
     return card
 
 
@@ -451,11 +448,8 @@ def anchor_approval_card(
             "anchor_id": item.get("anchor_id"),
             "cycle_no": item.get("cycle_no"),
         }
-        card["body"]["elements"].append({
-            "tag": "action",
-            "actions": [
-                _button("通过", "approve_support", value, "primary"),
-                _button("驳回", "reject_support", value, "danger"),
-            ],
-        })
+        card["body"]["elements"].extend([
+            _button("通过", "approve_support", value, "primary"),
+            _button("驳回", "reject_support", value, "danger"),
+        ])
     return card
