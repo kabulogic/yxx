@@ -45,6 +45,53 @@ def _event_mentions(event: EventEnvelope) -> list[dict[str, Any]]:
     return [mention for mention in mentions if isinstance(mention, dict)]
 
 
+
+
+def _post_image_keys(event: EventEnvelope) -> list[str]:
+    if event.message_type != "post":
+        return []
+    try:
+        body = json.loads(event.content)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(body, dict):
+        return []
+    rows = body.get("content_v2", body.get("content"))
+    if not isinstance(rows, list):
+        return []
+    keys: list[str] = []
+    for row in rows:
+        if not isinstance(row, list):
+            continue
+        for element in row:
+            if not isinstance(element, dict) or element.get("tag") != "img":
+                continue
+            image_key = element.get("image_key")
+            if isinstance(image_key, str) and image_key and image_key not in keys:
+                keys.append(image_key)
+    return keys
+
+
+def _post_image_event(event: EventEnvelope, image_key: str, index: int) -> EventEnvelope:
+    return EventEnvelope(
+        event_id=f"{event.event_id}:img{index}",
+        event_type=event.event_type,
+        app_id=event.app_id,
+        tenant_key=event.tenant_key,
+        message_id=event.message_id,
+        chat_id=event.chat_id,
+        chat_type=event.chat_type,
+        message_type="image",
+        content=json.dumps(
+            {"image_key": image_key, "file_name": f"图片{index + 1}.png"},
+            ensure_ascii=False,
+        ),
+        payload={**event.payload, "post_image_index": index},
+        sender_open_id=event.sender_open_id,
+        sender_union_id=event.sender_union_id,
+    )
+
+
 def _mentions_bot(mentions: list[dict[str, Any]], bot_open_id: str) -> bool:
     for mention in mentions:
         identity = mention.get("id")
@@ -131,6 +178,25 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
                 event, "飞书只向机器人提供文件夹名称。请将整个文件夹压缩为 ZIP 后发送。",
             )
             return
+        if event.message_type == "post":
+            image_keys = _post_image_keys(event)
+            if image_keys:
+                service = AgentAttachmentService(
+                    session_factory, feishu_client, pi, settings.object_store_path,
+                )
+                for index, image_key in enumerate(image_keys):
+                    synthetic = _post_image_event(event, image_key, index)
+                    try:
+                        await service.handle(synthetic)
+                    except Exception:
+                        logger.exception(
+                            "post image processing failed message_id=%s index=%s",
+                            event.message_id, index,
+                        )
+                        await CardSender(feishu_client).send_text_for_message(
+                            event, f"第 {index + 1} 张图片处理失败，请单独重新上传。",
+                        )
+                return
         if event.message_type in {"file", "image"}:
             try:
                 await AgentAttachmentService(

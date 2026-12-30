@@ -117,7 +117,11 @@ class AgentAttachmentService:
             )
             return
         tenant_scope = sha256(event.tenant_key.encode()).hexdigest()[:32]
-        source = json.dumps([event.tenant_key, event.message_id], separators=(",", ":"))
+        source_parts: list[object] = [event.tenant_key, event.message_id]
+        post_image_index = event.payload.get("post_image_index")
+        if post_image_index is not None:
+            source_parts.append(post_image_index)
+        source = json.dumps(source_parts, separators=(",", ":"))
         upload_id = sha256(source.encode()).hexdigest()
         run_id = f"upload-{upload_id}"
         agent_request = build_agent_request(event, run_id)

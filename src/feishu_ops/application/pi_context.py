@@ -47,7 +47,11 @@ def conversation(session: Session, request: AgentRequest) -> PiConversationModel
 def event_order(event: EventEnvelope) -> str:
     raw = event.payload.get("event", {}).get("message", {}).get("create_time", "")
     timestamp = int(raw) if str(raw).isdigit() else int(datetime.now(UTC).timestamp() * 1000)
-    return f"{timestamp:016d}:{event.message_id}"
+    message_id = event.message_id
+    post_image_index = event.payload.get("post_image_index")
+    if post_image_index is not None:
+        message_id = f"{message_id}:img{post_image_index}"
+    return f"{timestamp:016d}:{message_id}"
 
 
 def select_team(session: Session, request: AgentRequest, order: str) -> TeamSelection | None:
