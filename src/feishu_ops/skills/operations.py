@@ -674,17 +674,25 @@ def identity_names(session: Session, tenant_key: str) -> dict[str, str]:
     return {row.fan_uid: row.latest_nickname for row in rows}
 
 
-def operations_results(session: Session, team: PiTeamModel, artifact: Any) -> list[tuple[str, dict[str, Any], str]]:
+def operations_results(
+    session: Session, team: PiTeamModel, artifact: Any,
+    disabled_skills: set[str] | None = None,
+) -> list[tuple[str, dict[str, Any], str]]:
     """Return new-generation skill results for an artifact after canonical ingestion."""
     results: list[tuple[str, dict[str, Any], str]] = []
+    disabled = disabled_skills or set()
     kind = artifact.artifact_type
-    if kind == "session_list_csv" and artifact.business_date is not None:
+    if (
+        kind == "session_list_csv" and artifact.business_date is not None
+        and "session_traffic_funnel" not in disabled
+    ):
         result = compute_session_traffic_funnel(session, team, artifact.business_date)
         if result.get("data_quality") == "valid":
             results.append(("session_traffic_funnel", result, artifact.sha256))
     if (
         kind in {"traffic_detail_image", "first_gift_fans_image", "like_tipping_fans_image"}
         and artifact.session_key
+        and "session_fan_retention_ops" not in disabled
     ):
         result = compute_session_fan_retention(session, team, artifact.session_key)
         if result.get("data_quality") == "valid":
@@ -692,7 +700,11 @@ def operations_results(session: Session, team: PiTeamModel, artifact: Any) -> li
                 "session_fan_retention_ops", result,
                 artifact.session_key or artifact.sha256,
             ))
-    if kind in {"performance_xlsx", "performance_csv"} and artifact.business_date is not None:
+    if (
+        kind in {"performance_xlsx", "performance_csv"}
+        and artifact.business_date is not None
+        and "anchor_support_guard" not in disabled
+    ):
         result = compute_anchor_support_guard(session, team, artifact.business_date)
         if result.get("cycles") or result.get("reviews"):
             results.append(("anchor_support_guard", result, artifact.sha256))

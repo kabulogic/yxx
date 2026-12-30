@@ -323,3 +323,11 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 - 机器人 `open_id` 通过飞书 `/open-apis/bot/v3/info` 获取并缓存。
 - @机器人后的文本会去掉 `@_user_N` 占位符再解析；富文本 post 中的 `at` 元素会被忽略，不影响后续“当前团队：...”等指令。
 - 群内附件消息同样遵守此规则：没有 @机器人 的附件不会处理。
+
+## 保底研判类 Skills 暂停开关（2026-12-30）
+
+- 环境变量 `DISABLED_ANALYSIS_SKILLS` 可临时停用自动研判 Skills，多个用英文逗号分隔。
+- 当前 118 配置：`DISABLED_ANALYSIS_SKILLS=performance-trend,anchor_support_guard`。
+- 停用 `performance-trend`：业绩表确认后不再发送「月度业绩研判」卡片，但当日超过阈值时仍正常生成喜报。
+- 停用 `anchor_support_guard`：业绩表确认后不再计算/发送「主播扶持与淘汰研判」，每日 09:00 的定时任务也会直接跳过。
+- 恢复时删除或修改 `.env` 中的 `DISABLED_ANALYSIS_SKILLS`，重启 `worker` 即可；无需改代码或迁移数据库。

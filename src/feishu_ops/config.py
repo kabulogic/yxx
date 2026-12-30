@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     admin_dev_login: bool = False
     admin_cookie_secure: bool = False
     admin_auto_provision: bool = True
+    disabled_analysis_skills: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -43,3 +44,13 @@ class Settings(BaseSettings):
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings()
+
+
+def disabled_skill_names() -> set[str]:
+    """Return analysis skills disabled via DISABLED_ANALYSIS_SKILLS."""
+    raw = get_settings().disabled_analysis_skills or ""
+    return {
+        part.strip().strip('"').strip("'")
+        for part in raw.split(",")
+        if part.strip().strip('"').strip("'")
+    }

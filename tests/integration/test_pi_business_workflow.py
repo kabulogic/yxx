@@ -623,3 +623,43 @@ async def test_session_celebration_does_not_depend_on_uploader_read_permission(t
     await service.handle(event(10, {"file_key": "sessions.csv", "file_name": "sessions.csv"}, "file"))
     assert len(feishu.images) == 1
     assert any(m[:2] == ("chat_id", "oc-big-group") for m in feishu.messages)
+
+
+async def test_disabled_performance_trend_keeps_celebration(tmp_path) -> None:
+    engine = create_engine("sqlite+pysqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions() as session:
+        session.add(PiTeamModel(tenant_key="tenant-1", team_id="t1", name="星光团"))
+        session.add(NotificationSettingModel(
+            tenant_key="tenant-1", management_chat_id="oc-big-group",
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        ))
+        session.commit()
+        permissions = OperatorPermissionRepository(session)
+        permissions.grant("tenant-1", "ou-owner", "operator", "artifact", ["analyze"], ["t1"])
+        permissions.grant(
+            "tenant-1", "ou-owner", "operator", "performance",
+            ["write", "read", "send"], ["t1"],
+        )
+        selection = event(1, {"text": "当前团队：星光团"})
+        selected = select_team(
+            session, build_agent_request(selection, "team-selection"), event_order(selection),
+        )
+        assert selected and selected.team_name == "星光团"
+        session.commit()
+    feishu, pi = FakeFeishu(), FakePi()
+    service = AgentAttachmentService(
+        sessions, feishu, pi, tmp_path, disabled_skills={"performance-trend"},
+    )
+    content = ("日期,当日音浪\n" + "2026-12-18,1\n" * 30 + f"{DAY},300001\n").encode()
+    feishu.blobs["p.csv"] = content
+    pi.recognitions["p.csv"] = {"artifact_type": "performance_csv"}
+    await service.handle(event(10, {"file_key": "p.csv", "file_name": "p.csv"}, "file"))
+    await confirm_performance(service, sessions)
+    with sessions() as session:
+        kinds = [row.kind for row in session.scalars(select(PiDeliveryModel))]
+        assert "performance-trend" not in kinds
+        assert "celebration" in kinds
+    assert len(feishu.images) == 1
+    assert any(m[:2] == ("chat_id", "oc-big-group") for m in feishu.messages)

@@ -376,3 +376,27 @@ def test_performance_xlsx_skips_trailing_empty_zero_rows() -> None:
     assert [record["biz_date"] for record in records] == [
         date(2026, 12, 26), date(2026, 12, 29),
     ]
+
+
+def test_operations_results_skips_disabled_anchor_support_guard(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from feishu_ops.skills import operations
+
+    def boom(*args, **kwargs):
+        raise AssertionError("disabled skill should not be computed")
+
+    monkeypatch.setattr(operations, "compute_anchor_support_guard", boom)
+    artifact = SimpleNamespace(
+        artifact_type="performance_xlsx", business_date=date(2026, 12, 30), sha256="hash",
+    )
+    assert operations.operations_results(
+        None, None, artifact, disabled_skills={"anchor_support_guard"},
+    ) == []
+
+
+def test_scheduled_anchor_support_guard_skips_when_disabled(monkeypatch) -> None:
+    from feishu_ops.workers import tasks
+
+    monkeypatch.setattr(tasks, "disabled_skill_names", lambda: {"anchor_support_guard"})
+    assert tasks.run_anchor_support_guard_task("2026-12-30") == 0

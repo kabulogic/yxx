@@ -39,6 +39,7 @@ from feishu_ops.application.pi_business import (
     update_submission,
 )
 from feishu_ops.application.pi_context import conversation, event_order
+from feishu_ops.config import disabled_skill_names
 from feishu_ops.delivery.cards import render_error_card
 from feishu_ops.delivery.pi_cards import (
     actions_for,
@@ -96,12 +97,16 @@ class AgentAttachmentService:
         pi: PiAgentClient,
         storage_root: str | Path,
         management_chat_id: str | None = None,
+        disabled_skills: set[str] | None = None,
     ) -> None:
         self.sessions = session_factory
         self.feishu = feishu
         self.pi = pi
         self.storage_root = storage_root
         self.management_chat_id = management_chat_id
+        self.disabled_skills = (
+            set(disabled_skills) if disabled_skills is not None else disabled_skill_names()
+        )
 
     async def handle(self, event: EventEnvelope) -> None:
         sender = CardSender(self.feishu)
@@ -599,8 +604,8 @@ class AgentAttachmentService:
             return "performance"
         return "sessions" if artifact.artifact_type == SESSIONS else "screenshots"
 
-    @staticmethod
     def _persist(
+        self,
         session: Session,
         artifact: ArtifactModel,
         recognition: AttachmentRecognition,
@@ -674,11 +679,10 @@ class AgentAttachmentService:
             return None, []
         session.flush()
         update_submission(session, team, artifact.business_date, {group})
-        return AgentAttachmentService._queue_analysis(session, team, artifact, context)
+        return self._queue_analysis(session, team, artifact, context)
 
-    @staticmethod
     def _queue_analysis(
-        session: Session, team: PiTeamModel, artifact: ArtifactModel, context: ToolContext,
+        self, session: Session, team: PiTeamModel, artifact: ArtifactModel, context: ToolContext,
     ) -> tuple[str | None, list[str]]:
         group = AgentAttachmentService._group(artifact)
         auth = ToolAuthorization.from_session(session)
@@ -698,24 +702,25 @@ class AgentAttachmentService:
             )
             if analysis is not None:
                 skill, result, signature = analysis
-                key = delivery_id(context.tenant_key, team.team_id, context.operator_id, skill,
-                                  artifact.business_date, signature)
-                existing = session.get(PiDeliveryModel, key)
-                if existing is not None and not existing.message_id:
-                    existing.payload = {**existing.payload, "result": result}
-                elif existing is not None and existing.payload.get("result") != result:
-                    key = delivery_id(key, json.dumps(result, sort_keys=True, ensure_ascii=False))
+                if skill not in self.disabled_skills:
+                    key = delivery_id(context.tenant_key, team.team_id, context.operator_id, skill,
+                                      artifact.business_date, signature)
                     existing = session.get(PiDeliveryModel, key)
-                if existing is None:
-                    session.add(PiDeliveryModel(
-                        delivery_id=key, tenant_key=context.tenant_key, team_id=team.team_id,
-                        business_date=artifact.business_date, kind=skill,
-                        payload={"result": result, "team": team.name,
-                                 "recipient": context.operator_id, "dataset": group},
-                    ))
-                    queued.append(key)
-                elif not existing.message_id:
-                    queued.append(key)
+                    if existing is not None and not existing.message_id:
+                        existing.payload = {**existing.payload, "result": result}
+                    elif existing is not None and existing.payload.get("result") != result:
+                        key = delivery_id(key, json.dumps(result, sort_keys=True, ensure_ascii=False))
+                        existing = session.get(PiDeliveryModel, key)
+                    if existing is None:
+                        session.add(PiDeliveryModel(
+                            delivery_id=key, tenant_key=context.tenant_key, team_id=team.team_id,
+                            business_date=artifact.business_date, kind=skill,
+                            payload={"result": result, "team": team.name,
+                                     "recipient": context.operator_id, "dataset": group},
+                        ))
+                        queued.append(key)
+                    elif not existing.message_id:
+                        queued.append(key)
                 if result.get("celebration_required"):
                     celebration_waves = float(result["daily_sound_waves"])
         elif artifact.artifact_type in PERFORMANCE:
@@ -760,7 +765,9 @@ class AgentAttachmentService:
                 }
                 queued.append(celebration_key)
         if can_analyze:
-            for skill, result, signature in operations_results(session, team, artifact):
+            for skill, result, signature in operations_results(
+                session, team, artifact, disabled_skills=self.disabled_skills,
+            ):
                 op_key = delivery_id(
                     context.tenant_key, team.team_id, context.operator_id, skill,
                     artifact.business_date, signature,

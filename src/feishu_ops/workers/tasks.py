@@ -14,7 +14,7 @@ from feishu_ops.application.agent_runtime import AgentRunService
 from feishu_ops.application.chat_data import answer_chat
 from feishu_ops.application.pi_business import delivery_id
 from feishu_ops.application.pi_context import event_order, select_team
-from feishu_ops.config import get_settings
+from feishu_ops.config import disabled_skill_names, get_settings
 from feishu_ops.delivery.cards import render_error_card
 from feishu_ops.delivery.pi_cards import (
     actions_for,
@@ -258,6 +258,9 @@ def check_pi_missing_submissions_task(task: Any, business_date: str | None = Non
 
 @celery_app.task(name="feishu_ops.run_anchor_support_guard")  # type: ignore[untyped-decorator]
 def run_anchor_support_guard_task(business_date: str | None = None) -> int:
+    if "anchor_support_guard" in disabled_skill_names():
+        logger.info("anchor_support_guard is disabled; scheduled run skipped")
+        return 0
     settings = get_settings()
     day = date.fromisoformat(business_date) if business_date else datetime.now(
         ZoneInfo(settings.timezone),
