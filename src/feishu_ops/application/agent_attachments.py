@@ -107,14 +107,35 @@ class AgentAttachmentService:
         self.disabled_skills = (
             set(disabled_skills) if disabled_skills is not None else disabled_skill_names()
         )
+        self.batch_mode = False
+        self.batch_receipts: list[dict[str, Any]] = []
+        self.batch_artifact_ids: list[str] = []
+
+    def begin_batch(self) -> None:
+        self.batch_mode = True
+        self.batch_receipts = []
+        self.batch_artifact_ids = []
+
+    def end_batch(self) -> list[dict[str, Any]]:
+        self.batch_mode = False
+        receipts = self.batch_receipts
+        self.batch_receipts = []
+        return receipts
+
+    async def _notify_error(self, event: EventEnvelope, title: str, message: str) -> None:
+        if self.batch_mode:
+            self.batch_receipts.append({
+                "title": title, "message": message, "artifact_type": None,
+            })
+            return
+        await CardSender(self.feishu).send_for_message(
+            event, render_error_card(title, message),
+        )
 
     async def handle(self, event: EventEnvelope) -> None:
-        sender = CardSender(self.feishu)
         operator_id = event.operator_id
         if not operator_id:
-            await sender.send_for_message(
-                event, render_error_card("附件识别失败", "无法确认飞书发送者身份。"),
-            )
+            await self._notify_error(event, "附件识别失败", "无法确认飞书发送者身份。")
             return
         tenant_scope = sha256(event.tenant_key.encode()).hexdigest()[:32]
         source_parts: list[object] = [event.tenant_key, event.message_id]
@@ -139,9 +160,7 @@ class AgentAttachmentService:
             detail = "请联系管理员开通当前团队的附件解析权限。"
             if team_id is None:
                 detail = "请先发送「当前团队：团队名」，收到确认后重新上传。如无法选队，请联系管理员。"
-            await sender.send_for_message(
-                event, render_error_card("附件识别未授权", detail),
-            )
+            await self._notify_error(event, "附件识别未授权", detail)
             return
         if completed:
             if result:
@@ -154,9 +173,7 @@ class AgentAttachmentService:
                 event.message_id, key, resource_type,
             )
         except (ValueError, TypeError, httpx.HTTPStatusError):
-            await sender.send_for_message(
-                event, render_error_card("附件读取失败", "请重新上传原始附件或 ZIP 文件。"),
-            )
+            await self._notify_error(event, "附件读取失败", "请重新上传原始附件或 ZIP 文件。")
             return
         content_hash = sha256(response.content).hexdigest()
         suffix = Path(file_name).suffix.lower()
@@ -174,12 +191,10 @@ class AgentAttachmentService:
             else:
                 members, skipped = [], 0
         except ArchiveError as exc:
-            await sender.send_for_message(event, render_error_card("文件夹读取失败", str(exc)))
+            await self._notify_error(event, "文件夹读取失败", str(exc))
             return
         except ATTACHMENT_ERRORS:
-            await sender.send_for_message(
-                event, render_error_card("附件读取失败", "请重新上传原始附件或 ZIP 文件。"),
-            )
+            await self._notify_error(event, "附件读取失败", "请重新上传原始附件或 ZIP 文件。")
             return
         if members:
             await self._handle_archive(
@@ -191,8 +206,8 @@ class AgentAttachmentService:
             payload = prepare_attachment(file_name, response.content, resource_type == "image")
         except ATTACHMENT_ERRORS:
             logger.warning("Attachment download or format check failed for %s", run_id)
-            await sender.send_for_message(
-                event, render_error_card("附件读取失败", "请重新上传 8 MB 以内的 CSV、XLSX 或图片。"),
+            await self._notify_error(
+                event, "附件读取失败", "请重新上传 8 MB 以内的 CSV、XLSX 或图片。",
             )
             return
 
@@ -260,7 +275,10 @@ class AgentAttachmentService:
                 message += "请确认素材类型后重新上传。"
             if artifact.validation_status not in {"valid", "pending_confirmation"}:
                 artifact.validation_status = "needs_confirmation"
-            result = {"receipt": message, "delivery_ids": queued}
+            result = {
+                "receipt": message, "delivery_ids": queued,
+                "artifact_type": artifact.artifact_type,
+            }
             run.result_payload = result
             session.commit()
         await self._deliver(event, request=request, result=result)
@@ -683,6 +701,9 @@ class AgentAttachmentService:
             return None, []
         session.flush()
         update_submission(session, team, artifact.business_date, {group})
+        if self.batch_mode:
+            self.batch_artifact_ids.append(artifact.artifact_id)
+            return None, []
         return self._queue_analysis(session, team, artifact, context)
 
     def _queue_analysis(
@@ -868,6 +889,59 @@ class AgentAttachmentService:
             result={"delivery_ids": queued},
         )
 
+    async def finalize_batch(self, event: EventEnvelope) -> None:
+        artifact_ids = list(self.batch_artifact_ids)
+        self.batch_artifact_ids = []
+        queued: list[tuple[ToolContext, list[str]]] = []
+        with self.sessions() as session:
+            artifacts: list[ArtifactModel] = []
+            for artifact_id in artifact_ids:
+                artifact = session.scalar(
+                    select(ArtifactModel).where(ArtifactModel.artifact_id == artifact_id)
+                )
+                if artifact is not None and artifact.validation_status == "valid":
+                    artifacts.append(artifact)
+            grouped: dict[tuple[str, object], list[ArtifactModel]] = {}
+            for artifact in artifacts:
+                if artifact.artifact_type in SCREENSHOTS and artifact.session_key:
+                    key: tuple[str, object] = ("session", artifact.session_key)
+                else:
+                    key = ("artifact", artifact.artifact_id)
+                grouped.setdefault(key, []).append(artifact)
+            groups: list[ArtifactModel] = []
+            priority = {
+                ENGAGEMENT: 3, FIRST_GIFT: 2, TRAFFIC: 1,
+            }
+            for items in grouped.values():
+                best: ArtifactModel | None = None
+                best_rank = -1
+                for artifact in items:
+                    rank = priority.get(artifact.artifact_type, 0)
+                    if rank >= best_rank:
+                        best = artifact
+                        best_rank = rank
+                if best is not None:
+                    groups.append(best)
+            for artifact in groups:
+                if artifact.team_id is None:
+                    continue
+                team = session.get(PiTeamModel, (artifact.tenant_key, artifact.team_id))
+                if team is None:
+                    continue
+                context = ToolContext(
+                    artifact.tenant_key, artifact.uploaded_by,
+                    f"batch-{artifact.artifact_id}", artifact.team_id,
+                )
+                _, delivery_ids = self._queue_analysis(session, team, artifact, context)
+                if delivery_ids:
+                    queued.append((context, delivery_ids))
+            session.commit()
+        for context, delivery_ids in queued:
+            await self._deliver(
+                event, request={"run_id": context.run_id},
+                result={"delivery_ids": delivery_ids},
+            )
+
     async def _deliver(
         self, event: EventEnvelope, request: dict[str, Any], result: dict[str, Any],
     ) -> None:
@@ -878,9 +952,18 @@ class AgentAttachmentService:
                     AgentRunModel.run_id == request["run_id"],
                 ).with_for_update())
                 if run is not None and not (run.result_payload or {}).get("receipt_sent"):
-                    await CardSender(self.feishu).send_for_message(
-                        event, render_error_card(result.get("receipt_title", "素材接收结果"), receipt),
-                    )
+                    if self.batch_mode:
+                        self.batch_receipts.append({
+                            "title": result.get("receipt_title", "素材接收结果"),
+                            "message": receipt,
+                            "artifact_type": result.get("artifact_type"),
+                        })
+                    else:
+                        await CardSender(self.feishu).send_for_message(
+                            event, render_error_card(
+                                result.get("receipt_title", "素材接收结果"), receipt,
+                            ),
+                        )
                     run.result_payload = {**(run.result_payload or {}), "receipt_sent": True}
                     session.commit()
         for key in result.get("delivery_ids", []):

@@ -1,5 +1,6 @@
 import html
 import re
+from collections import Counter
 from datetime import date
 from functools import lru_cache
 from io import BytesIO
@@ -305,6 +306,65 @@ def _draw_celebration_text(
             stroke_width=stroke_width, stroke_fill=stroke,
         )
         x += font.getlength(chunk)
+
+
+def batch_upload_receipt_card(total: int, receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    """One summary receipt for a multi-image post instead of one card per image."""
+    lines = [f"**本次共收到 {total} 个附件**"]
+    labels: Counter[str] = Counter()
+    missing = unknown = failed = archived = preview = 0
+    for receipt in receipts:
+        message = str(receipt.get("message") or "")
+        match = re.search(r"素材类型 \*\*(.+?)\*\*", message)
+        label = match.group(1) if match else "未识别"
+        labels[label] += 1
+        if "请先上传能看清开播时间的同场流量明细" in message:
+            missing += 1
+        elif "请确认素材类型" in message or "待确认" in message:
+            unknown += 1
+        elif "已读取业绩表" in message:
+            preview += 1
+        elif (
+            "识别失败" in message or "附件读取失败" in message
+            or "无法确认发送者身份" in message or "未授权" in message
+            or "附件已保存，请联系管理员" in message or "处理失败" in message
+        ):
+            failed += 1
+        elif (
+            "已归档业务数据" in message or "已复用" in message
+            or "已处理过" in message or "已保存" in message
+        ):
+            archived += 1
+    if labels:
+        lines.append("**素材类型：**")
+        for label, count in labels.most_common():
+            lines.append(f"- {label}：**{count}** 个")
+    if archived:
+        lines.append(f"已归档 **{archived}** 个")
+    if preview:
+        lines.append(f"待确认保存 **{preview}** 个")
+    if missing:
+        lines.append(f"缺少同场流量明细 **{missing}** 个")
+    if unknown:
+        lines.append(f"待确认类型 **{unknown}** 个")
+    if failed:
+        lines.append(f"处理失败 **{failed}** 个")
+    accounted = archived + preview + missing + unknown + failed
+    if total > accounted:
+        lines.append(f"其他/未返回结果 **{total - accounted}** 个")
+    if missing:
+        lines.append(
+            "请先上传一张能看清开播时间的场次流量详情图，再重新发送这批粉丝截图。"
+        )
+    if unknown:
+        lines.append("部分图片无法确认素材类型，请检查截图是否清晰，或单独重新上传。")
+    if failed:
+        lines.append("部分图片处理失败，请稍后单独重新上传。")
+    if not receipts:
+        lines.append("没有新的处理结果，这些图片可能之前已经处理过。")
+    elif archived == total and not (missing or unknown or failed or preview):
+        lines.append("已全部归档。")
+    return _card("本次上传结果", lines)
 
 
 def celebration_copy(day: str, waves: float, team_name: str) -> tuple[str, str]:

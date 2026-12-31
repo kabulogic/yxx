@@ -20,6 +20,7 @@ from feishu_ops.delivery.cards import render_error_card
 from feishu_ops.delivery.pi_cards import (
     actions_for,
     anchor_approval_card,
+    batch_upload_receipt_card,
     business_card,
     team_upload_card,
     team_upload_form,
@@ -224,6 +225,9 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
                 service = AgentAttachmentService(
                     session_factory, feishu_client, pi, settings.object_store_path,
                 )
+                batch = len(post_attachments) > 1
+                if batch:
+                    service.begin_batch()
                 for index, attachment in enumerate(post_attachments):
                     synthetic = _post_attachment_event(event, attachment, index)
                     try:
@@ -233,9 +237,22 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
                             "post attachment processing failed message_id=%s index=%s",
                             event.message_id, index,
                         )
-                        await CardSender(feishu_client).send_text_for_message(
-                            event, f"第 {index + 1} 个附件处理失败，请单独重新上传。",
-                        )
+                        if batch:
+                            service.batch_receipts.append({
+                                "title": "附件处理失败",
+                                "message": "附件处理失败，请稍后单独重新上传。",
+                                "artifact_type": None,
+                            })
+                        else:
+                            await CardSender(feishu_client).send_text_for_message(
+                                event, f"第 {index + 1} 个附件处理失败，请单独重新上传。",
+                            )
+                if batch:
+                    receipts = service.end_batch()
+                    await CardSender(feishu_client).send_for_message(
+                        event, batch_upload_receipt_card(len(post_attachments), receipts),
+                    )
+                    await service.finalize_batch(event)
                 return
         if event.message_type in {"file", "image"}:
             try:
