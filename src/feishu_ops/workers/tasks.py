@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from datetime import date, datetime, timedelta
+from pathlib import PurePath
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -47,7 +48,8 @@ def _event_mentions(event: EventEnvelope) -> list[dict[str, Any]]:
 
 
 
-def _post_image_keys(event: EventEnvelope) -> list[str]:
+def _post_attachments(event: EventEnvelope) -> list[dict[str, str]]:
+    """Extract images and files from a Feishu rich-text post message."""
     if event.message_type != "post":
         return []
     try:
@@ -56,39 +58,77 @@ def _post_image_keys(event: EventEnvelope) -> list[str]:
         return []
     if not isinstance(body, dict):
         return []
+    attachments: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     rows = body.get("content_v2", body.get("content"))
-    if not isinstance(rows, list):
-        return []
-    keys: list[str] = []
-    for row in rows:
-        if not isinstance(row, list):
-            continue
-        for element in row:
-            if not isinstance(element, dict) or element.get("tag") != "img":
+    if isinstance(rows, list):
+        for row in rows:
+            if not isinstance(row, list):
                 continue
-            image_key = element.get("image_key")
-            if isinstance(image_key, str) and image_key and image_key not in keys:
-                keys.append(image_key)
-    return keys
+            for element in row:
+                if not isinstance(element, dict) or element.get("tag") != "img":
+                    continue
+                image_key = element.get("image_key")
+                if not isinstance(image_key, str) or not image_key:
+                    continue
+                key = ("image", image_key)
+                if key in seen:
+                    continue
+                seen.add(key)
+                attachments.append({
+                    "key": image_key, "type": "image",
+                    "name": f"图片{len(attachments) + 1}.png",
+                })
+    files = body.get("files")
+    if isinstance(files, list):
+        for item in files:
+            if not isinstance(item, dict) or item.get("is_folder"):
+                continue
+            file_key = item.get("file_key") or item.get("fileKey")
+            file_name = str(item.get("file_name") or item.get("fileName") or "附件")
+            if not isinstance(file_key, str) or not file_key:
+                continue
+            suffix = PurePath(file_name).suffix.lower()
+            resource_type = "image" if suffix in {".png", ".jpg", ".jpeg", ".webp"} else "file"
+            key = (resource_type, file_key)
+            if key in seen:
+                continue
+            seen.add(key)
+            attachments.append({
+                "key": file_key, "type": resource_type, "name": file_name,
+            })
+    return attachments
 
 
-def _post_image_event(event: EventEnvelope, image_key: str, index: int) -> EventEnvelope:
+def _post_attachment_event(
+    event: EventEnvelope, attachment: dict[str, str], index: int,
+) -> EventEnvelope:
+    resource_type = attachment["type"]
+    body = {
+        "image_key" if resource_type == "image" else "file_key": attachment["key"],
+        "file_name": attachment["name"],
+    }
     return EventEnvelope(
-        event_id=f"{event.event_id}:img{index}",
+        event_id=f"{event.event_id}:att{index}",
         event_type=event.event_type,
         app_id=event.app_id,
         tenant_key=event.tenant_key,
         message_id=event.message_id,
         chat_id=event.chat_id,
         chat_type=event.chat_type,
-        message_type="image",
-        content=json.dumps(
-            {"image_key": image_key, "file_name": f"图片{index + 1}.png"},
-            ensure_ascii=False,
-        ),
+        message_type=resource_type,
+        content=json.dumps(body, ensure_ascii=False),
         payload={**event.payload, "post_image_index": index},
         sender_open_id=event.sender_open_id,
         sender_union_id=event.sender_union_id,
+    )
+
+
+def _post_image_event(event: EventEnvelope, image_key: str, index: int) -> EventEnvelope:
+    return _post_attachment_event(
+        event,
+        {"key": image_key, "type": "image", "name": f"图片{index + 1}.png"},
+        index,
     )
 
 
@@ -179,22 +219,22 @@ def process_message_event_task(payload: dict[str, Any]) -> None:
             )
             return
         if event.message_type == "post":
-            image_keys = _post_image_keys(event)
-            if image_keys:
+            post_attachments = _post_attachments(event)
+            if post_attachments:
                 service = AgentAttachmentService(
                     session_factory, feishu_client, pi, settings.object_store_path,
                 )
-                for index, image_key in enumerate(image_keys):
-                    synthetic = _post_image_event(event, image_key, index)
+                for index, attachment in enumerate(post_attachments):
+                    synthetic = _post_attachment_event(event, attachment, index)
                     try:
                         await service.handle(synthetic)
                     except Exception:
                         logger.exception(
-                            "post image processing failed message_id=%s index=%s",
+                            "post attachment processing failed message_id=%s index=%s",
                             event.message_id, index,
                         )
                         await CardSender(feishu_client).send_text_for_message(
-                            event, f"第 {index + 1} 张图片处理失败，请单独重新上传。",
+                            event, f"第 {index + 1} 个附件处理失败，请单独重新上传。",
                         )
                 return
         if event.message_type in {"file", "image"}:

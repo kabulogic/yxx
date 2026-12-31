@@ -337,3 +337,9 @@ ADMIN_DEV_LOGIN=false      # 仅开发环境可临时设为 true，用于按用�
 - 飞书一次发送多张图片时会合并成一条 `message_type=post` 的消息，图片在 `content[].tag=img` 中；此前只读取文本，导致误回复“请发送文本…”。
 - 现在会按顺序提取 post 中所有 `image_key`，逐张调用附件识别流程；每张图片生成独立 run/artifact，并带递增的 `post_image_index`，保证同场流量图在前、粉丝截图在后的会话上下文生效。
 - 群聊中仍然要求该 post 消息 @机器人 才会处理；图片识别失败只提示对应图片，不影响其他图片。
+
+## 多图富文本消息补充：files 数组（2026-12-31）
+
+- 飞书把多张图片作为“文件”发送时，`post` 消息的 `content` 为空，图片位于 `content.files[]`（`file_key` / `file_name`，如 `ScreenShot_*.png`）。
+- 现在同时支持 `content[].img` 和 `content.files[]`：图片文件走图片识别，其他文件（如 xlsx/csv）走文件识别；文件夹条目跳过。
+- 同一批附件按顺序处理，使用递增的 `post_image_index` 保持会话顺序。

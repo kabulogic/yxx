@@ -8,7 +8,7 @@ from feishu_ops.config import Settings
 from feishu_ops.persistence.models import ArtifactModel, Base, PiConversationModel, PiTeamModel
 from feishu_ops.persistence.repositories import OperatorPermissionRepository
 from feishu_ops.workers import tasks
-from feishu_ops.workers.tasks import _post_image_event
+from feishu_ops.workers.tasks import _post_attachments, _post_image_event
 
 
 def test_post_image_events_get_increasing_order() -> None:
@@ -27,6 +27,31 @@ def test_post_image_events_get_increasing_order() -> None:
     assert event_order(first) < event_order(second)
     assert first.message_id == event.message_id
     assert second.payload["post_image_index"] == 1
+
+
+def test_post_attachments_extracts_img_and_files() -> None:
+    from feishu_ops.api.feishu_events import EventEnvelope
+
+    event = EventEnvelope(
+        event_id="ev-files", event_type="im.message.receive_v1", app_id="app-1",
+        tenant_key="tenant-1", message_id="om-files", chat_id="chat-1", chat_type="p2p",
+        message_type="post",
+        content=json.dumps({
+            "title": "", "content": [[{"tag": "img", "image_key": "img-1"}]],
+            "files": [
+                {"file_key": "file-1", "file_name": "ScreenShot_1.png", "is_folder": False},
+                {"file_key": "file-2", "file_name": "report.xlsx", "is_folder": False},
+                {"file_key": "folder-1", "file_name": "folder", "is_folder": True},
+            ],
+        }),
+        payload={}, sender_open_id="ou-1",
+    )
+    attachments = _post_attachments(event)
+    assert [(item["type"], item["key"], item["name"]) for item in attachments] == [
+        ("image", "img-1", "图片1.png"),
+        ("image", "file-1", "ScreenShot_1.png"),
+        ("file", "file-2", "report.xlsx"),
+    ]
 
 
 def test_post_with_many_images_processes_each_image(monkeypatch, tmp_path) -> None:
@@ -95,7 +120,10 @@ def test_post_with_many_images_processes_each_image(monkeypatch, tmp_path) -> No
         "title": "",
         "content": [
             [{"tag": "img", "image_key": "img-1"}],
-            [{"tag": "img", "image_key": "img-2"}],
+        ],
+        "files": [
+            {"file_key": "file-1", "file_name": "ScreenShot_1.png", "is_folder": False},
+            {"file_key": "file-2", "file_name": "ScreenShot_2.png", "is_folder": False},
         ],
     }
     tasks.process_message_event_task.run({
@@ -113,10 +141,12 @@ def test_post_with_many_images_processes_each_image(monkeypatch, tmp_path) -> No
             },
         },
     })
-    assert len(pi_requests) == 2
-    assert len(replies) == 2
+    assert len(pi_requests) == 3
+    assert len(replies) == 3
     assert all("请发送文本" not in json.dumps(reply[2], ensure_ascii=False) for reply in replies)
     with sessions() as session:
         artifacts = list(session.scalars(select(ArtifactModel)))
-        assert len(artifacts) == 2
-        assert {artifact.file_name for artifact in artifacts} == {"图片1.png", "图片2.png"}
+        assert len(artifacts) == 3
+        assert {artifact.file_name for artifact in artifacts} == {
+            "图片1.png", "ScreenShot_1.png", "ScreenShot_2.png",
+        }
